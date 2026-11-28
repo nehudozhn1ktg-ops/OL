@@ -12,7 +12,7 @@ signal tile_hovered_changed(coord: Vector2i, has_hover: bool)
 signal defense_requested(unit: Unit)
 
 const SQRT3 := 1.7320508075688772
-const MAP_PATH := "res://assets/maps/data/1x1x1.json"
+const MAP_PATH := MatchSetup.MAP_PATH
 
 const TERRAIN_FILL := {
 	0: Color("#7d8f4a"),  # трава
