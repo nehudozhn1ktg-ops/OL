@@ -188,6 +188,7 @@ func aura_defense_bonus(unit: Unit) -> int:
 
 func defense_bonus(unit: Unit, distance: int = 1) -> int:
 	var bonus: int = unit.armor + terrain_defense_bonus(unit, distance) + aura_defense_bonus(unit)
+	bonus += lianor_terrain_bonus(unit, Board.TERRAIN_FOREST)
 	if unit.abilities.has("earth_armor_bonus") or _has_elemental_ability(unit, "earth_armor_bonus"):
 		bonus += 1
 	return bonus
@@ -202,7 +203,7 @@ func attack_range(unit: Unit) -> int:
 
 
 func attack_bonus(unit: Unit) -> int:
-	var bonus: int = unit.damage
+	var bonus: int = unit.damage + lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
 	if unit.abilities.has("fire_damage_bonus") or _has_elemental_ability(unit, "fire_damage_bonus"):
 		bonus += 1
 	return bonus
@@ -210,10 +211,15 @@ func attack_bonus(unit: Unit) -> int:
 
 ## Пула передвижения фигуры с учётом пассивок (Вода +1).
 func move_value(unit: Unit) -> int:
-	var v: int = unit.mp_left
+	var v: int = unit.mp_left + lianor_terrain_bonus(unit, Board.TERRAIN_GRASS)
 	if unit.abilities.has("water_move_bonus") or _has_elemental_ability(unit, "water_move_bonus"):
 		v += 1
 	return v
+
+
+## Личный бонус Лианора зависит от клетки, на которой он сейчас стоит.
+func lianor_terrain_bonus(unit: Unit, terrain: int) -> int:
+	return int(unit.abilities.has("stationary_terrain_bonus") and board.terrain_at(unit.coord) == terrain)
 
 
 ## Есть ли среди живых элементалей владельца такой с пассивкой (для Архимага).
