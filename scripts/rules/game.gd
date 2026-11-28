@@ -541,10 +541,10 @@ func pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
 
 # --- Бой --------------------------------------------------------------------
 
-func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0) -> Dictionary:
+func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0, require_activation: bool = true) -> Dictionary:
 	if attacker.owner != current_player:
 		return {"ok": false, "reason": "сейчас ход другого игрока"}
-	if not attacker.activated:
+	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована: она может только двигаться"}
 	if not attacker.can_attack:
 		return {"ok": false, "reason": "эта фигура не может атаковать"}
