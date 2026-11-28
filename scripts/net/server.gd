@@ -218,6 +218,12 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_move(p, token, game, payload)
 		"attack":
 			_attack(p, token, game, payload)
+		"nature_energy":
+			var verdict := game.use_nature_energy(game.current_player)
+			if not verdict["ok"]:
+				_send(p, {"type": "rejected", "reason": verdict["reason"]})
+				return
+			_broadcast(token, {"type": "state", "payload": _state(token)})
 		_:
 			_send(p, {"type": "rejected", "reason": "действие не поддерживается"})
 
@@ -278,6 +284,10 @@ func _state(token: String) -> Dictionary:
 	for u in game.units:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
 			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved})
+	var nature_energy := {}
+	if game.factions.get(game.current_player) == "elves" and game.winner == 0:
+		nature_energy = game.can_use_nature_energy(game.current_player)
+		nature_energy["remaining"] = game.energy_of(game.current_player)
 	return {
 		"current_player": game.current_player,
 		"turn_number": game.turn_number,
@@ -285,6 +295,7 @@ func _state(token: String) -> Dictionary:
 		"is_day": game.is_day,
 		"winner": game.winner,
 		"scores": game.scores.duplicate(),
+		"nature_energy": nature_energy,
 		"units": units,
 	}
 
