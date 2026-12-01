@@ -10,6 +10,7 @@ extends RefCounted
 ## choose_faction / intent / state / event.
 
 const MAX_SEATS := 4
+const DEFENSE_TIMEOUT_MS := 30000
 
 var tcp: TCPServer = null
 ## invite_token -> {seats: {seat:int -> peer_id}}
@@ -46,6 +47,7 @@ func room_count() -> int:
 ## Один шаг сервера: принять новые соединения, разобрать входящие, вычистить
 ## закрытые. Зовётся в цикле (headless server) или из теста.
 func poll() -> void:
+	_expire_defense_waits()
 	while tcp != null and tcp.is_connection_available():
 		var ws := WebSocketPeer.new()
 		ws.accept_stream(tcp.take_connection())
@@ -158,7 +160,8 @@ func _resume_or_register(p: Dictionary, payload: Dictionary) -> void:
 		if payload.has("nick") and str(payload["nick"]) != "":
 			p["nick"] = str(payload["nick"])
 		_save_guest(p)
-	_send(p, {"type": "welcome", "payload": {"guest_id": p["id"], "nick": p["nick"]}})
+	_send(p, {"type": "welcome", "payload": {"guest_id": p["id"], "nick": p["nick"],
+		"next_seq": int(p["seq"]) + 1}})
 	if p["room"] != "" and rooms.has(p["room"]):
 		_send(p, {"type": "seat_assigned", "payload": {"invite_token": p["room"], "player": p["player"]}})
 		if rooms[p["room"]].get("game") != null:
@@ -205,10 +208,17 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 	if game == null:
 		_send(p, {"type": "rejected", "reason": "матч не начат"})
 		return
+	var action := str(payload.get("action", ""))
+	if action == "defend_attack":
+		_defend_attack(p, token, game, payload)
+		return
+	if game.pending_defender() != null:
+		_send(p, {"type": "rejected", "reason": "дождитесь ответа защитника"})
+		return
 	if game.current_player != int(p["player"]):
 		_send(p, {"type": "rejected", "reason": "сейчас ход другого игрока"})
 		return
-	match str(payload.get("action", "")):
+	match action:
 		"end_turn":
 			game.end_turn()
 			_broadcast(token, {"type": "state", "payload": _state(token)})
@@ -218,6 +228,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_move(p, token, game, payload)
 		"attack":
 			_attack(p, token, game, payload)
+		"cast_spell":
+			_cast_spell(p, token, game, payload)
 		_:
 			_send(p, {"type": "rejected", "reason": "действие не поддерживается"})
 
@@ -256,11 +268,68 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	if defender == null:
 		_send(p, {"type": "rejected", "reason": "нет цели на этой клетке"})
 		return
-	var verdict := game.can_attack(attacker, defender)
+	# Клик по цели может активировать фигуру. Проверяем цель до расхода активации.
+	var activate_on_attack := bool(payload.get("activate", false)) and not attacker.activated
+	var verdict := game.can_attack(attacker, defender, 0, not activate_on_attack)
 	if not verdict["ok"]:
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
 		return
-	var blow := game.attack(attacker, defender)
+	if activate_on_attack and not game.activate(attacker):
+		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
+		return
+	var declaration := game.declare_attack(attacker, defender)
+	if not declaration["ok"]:
+		_send(p, {"type": "rejected", "reason": declaration["reason"]})
+		return
+	if game.can_defend_with_biomass(defender):
+		var room: Dictionary = rooms[token]
+		room["defense_id"] = int(room.get("defense_id", 0)) + 1
+		room["defense_deadline_ms"] = Time.get_ticks_msec() + DEFENSE_TIMEOUT_MS
+		_broadcast(token, {"type": "state", "payload": _state(token)})
+	else:
+		_finish_network_attack(token, game)
+
+
+func _defend_attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	var defender := game.pending_defender()
+	if defender == null:
+		_send(p, {"type": "rejected", "reason": "нет атаки, ожидающей ответа"})
+		return
+	if defender.owner != int(p["player"]):
+		_send(p, {"type": "rejected", "reason": "ответить может только защитник"})
+		return
+	if payload.get("defense_id") != rooms[token].get("defense_id"):
+		_send(p, {"type": "rejected", "reason": "ответ устарел"})
+		return
+	if int(rooms[token]["defense_deadline_ms"]) <= Time.get_ticks_msec():
+		_finish_network_attack(token, game, true)
+		_send(p, {"type": "rejected", "reason": "время ответа истекло"})
+		return
+	var boost = payload.get("boost")
+	if not boost is bool:
+		_send(p, {"type": "rejected", "reason": "нужно выбрать усиление или пропуск"})
+		return
+	if boost:
+		var result := game.defend_with_biomass(defender)
+		if not result["ok"]:
+			_send(p, {"type": "rejected", "reason": result["reason"]})
+			return
+	_finish_network_attack(token, game)
+
+
+func _expire_defense_waits() -> void:
+	var now := Time.get_ticks_msec()
+	for token in rooms:
+		var room: Dictionary = rooms[token]
+		if room.has("defense_deadline_ms") and int(room["defense_deadline_ms"]) <= now:
+			_finish_network_attack(token, room["game"], true)
+
+
+func _finish_network_attack(token: String, game: Game, timed_out: bool = false) -> void:
+	rooms[token].erase("defense_deadline_ms")
+	var blow := game.resolve_attack()
+	if timed_out:
+		blow["defense_timed_out"] = true
 	_broadcast(token, {"type": "event", "payload": blow})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
@@ -271,14 +340,68 @@ func _coord(v) -> Vector2i:
 	return Vector2i(-999999, -999999)
 
 
+func _valid_spell_coord(value: Variant) -> bool:
+	if not value is Array or value.size() != 2:
+		return false
+	for component in value:
+		if not (component is int or component is float):
+			return false
+		var number := float(component)
+		if not is_finite(number) or absf(number) > 2147483647.0 or number != floorf(number):
+			return false
+	return true
+
+
+func _cast_spell(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if game.winner != 0:
+		_send(p, {"type": "rejected", "reason": "партия завершена"})
+		return
+	if not _valid_spell_coord(payload.get("from")) or not _valid_spell_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты заклинания"})
+		return
+	var caster := game.unit_at(_coord(payload["from"]))
+	if caster == null or caster.owner != int(p["player"]) or not caster.abilities.has("cast_spell"):
+		_send(p, {"type": "rejected", "reason": "на исходной клетке нет вашего Некроманта"})
+		return
+
+	var target := _coord(payload["target"])
+	var spell := str(payload.get("spell", ""))
+	var result: Dictionary
+	match spell:
+		"summon":
+			result = game.summon(caster, str(payload.get("unit_id", "")), target)
+		"resurrect":
+			var fallen: Unit
+			var fallen_id := str(payload.get("fallen_id", ""))
+			for unit in game.graveyard:
+				if unit.owner == caster.owner and str(unit.get_instance_id()) == fallen_id:
+					fallen = unit
+					break
+			result = game.resurrect(caster, fallen, target)
+		"slay":
+			result = game.slay(caster, game.unit_at(target))
+		_:
+			_send(p, {"type": "rejected", "reason": "неизвестное заклинание"})
+			return
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+
+	_broadcast(token, {"type": "event", "payload": {"kind": "spell", "spell": spell,
+		"player": caster.owner, "target": [target.x, target.y], "reason": result["reason"]}})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
 ## Компактное состояние матча для рассылки клиентам.
 func _state(token: String) -> Dictionary:
 	var game: Game = rooms[token]["game"]
 	var units: Array = []
 	for u in game.units:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
-			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved})
-	return {
+			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved,
+			"attacked": u.attacked, "acted": u.acted, "can_cast_spell": u.abilities.has("cast_spell"),
+			"kind": u.kind})
+	var state := {
 		"current_player": game.current_player,
 		"turn_number": game.turn_number,
 		"round_number": game.round_number,
@@ -287,6 +410,12 @@ func _state(token: String) -> Dictionary:
 		"scores": game.scores.duplicate(),
 		"units": units,
 	}
+	var defender := game.pending_defender()
+	if defender != null:
+		state["pending_defense"] = {"id": rooms[token]["defense_id"], "player": defender.owner,
+			"target": [defender.coord.x, defender.coord.y],
+			"remaining_ms": maxi(0, int(rooms[token]["defense_deadline_ms"]) - Time.get_ticks_msec())}
+	return state
 
 
 func _broadcast(token: String, msg: Dictionary) -> void:
@@ -296,7 +425,45 @@ func _broadcast(token: String, msg: Dictionary) -> void:
 
 
 func _send(p: Dictionary, msg: Dictionary) -> void:
+	if msg["type"] == "state":
+		var game: Game = rooms[p["room"]]["game"]
+		var seat := int(p["player"])
+		if game.factions.get(seat) == "undead":
+			var state: Dictionary = msg["payload"].duplicate()
+			state["necromancy"] = _necromancy_state(game, seat)
+			msg = {"type": "state", "payload": state}
 	p["ws"].send_text(JSON.stringify(msg))
+
+
+func _necromancy_state(game: Game, seat: int) -> Dictionary:
+	var summons: Array[Dictionary] = []
+	var definitions: Dictionary = game.summon_defs.get(seat, {})
+	for id in definitions:
+		var definition: Dictionary = definitions[id]
+		summons.append({"id": id, "name": definition["name"], "kind": definition["kind"]})
+	var fallen: Array[Dictionary] = []
+	for unit in game.graveyard:
+		if unit.owner == seat and unit.kind != "king":
+			fallen.append({"id": str(unit.get_instance_id()), "name": unit.name_ru, "kind": unit.kind})
+	var spells := {}
+	if game.current_player == seat and game.winner == 0:
+		for caster in game.units_of(seat):
+			if caster.abilities.has("cast_spell") and game.can_act(caster)["ok"]:
+				spells[str(caster.coord)] = _network_spells(game, caster)
+	return {"essence": game.essence_of(seat), "summons": summons, "fallen": fallen, "spells": spells}
+
+
+func _network_spells(game: Game, caster: Unit) -> Array[Dictionary]:
+	var spells := game.necromancer_spells(caster)
+	for spell in spells:
+		if spell.has("unit"):
+			spell["fallen_id"] = str(spell["unit"].get_instance_id())
+			spell.erase("unit")
+		var targets: Array = []
+		for coord in spell["targets"]:
+			targets.append([coord.x, coord.y])
+		spell["targets"] = targets
+	return spells
 
 
 ## Непредсказуемый invite token: 16 байт из CSPRNG → 32 hex-символа.

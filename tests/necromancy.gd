@@ -13,11 +13,16 @@ var checks: int = 0
 
 
 func _init() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
 	_test_framework()
 	_test_summon()
 	_test_resurrect()
 	_test_slay()
 	_test_no_wound()
+	_test_spell_menu()
 
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -64,6 +69,57 @@ func _register_summonables(game: Game, player: int = 1) -> void:
 		"blood_golem": _summon_def("blood_golem", "Кровавый голем", "commander", 2, 3, 2, true),
 		"succubus": _summon_def("succubus", "Суккуб", "commander", 0, 3, 2, false),
 	})
+
+
+func _test_spell_menu() -> void:
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	var hud: Hud = scene.get_node("UI/Hud")
+	for spell in ["Призыв: Шахтёр", "Воскрешение: Страж", "Уничтожить фигуру"]:
+		var game := _make_game()
+		_register_summonables(game)
+		game.essence[1] = 4
+		var caster := _necro(game)
+		caster.activated = false
+		grid.game = game
+		grid.board = game.board
+		var destination := Vector2i(1, 0)
+		var enemy := game.add_unit(2, Vector2i(2, 0)).configure("pawn", 2, 0, 0)
+		var fallen := Unit.new(1, Vector2i(-1, 0))
+		fallen.name_ru = "Страж"
+		game.graveyard.append(fallen)
+		grid.select_unit(caster)
+		hud._btn_action.pressed.emit()
+		var menu := hud.get_node_or_null("SpellMenu") as PopupMenu
+		_check("открылось меню Некроманта", menu != null and menu.visible)
+		if menu == null:
+			break
+		var option := -1
+		for i in menu.item_count:
+			if menu.get_item_text(i).begins_with(spell):
+				option = i
+				break
+		_check("доступно: %s" % spell, option != -1 and not menu.is_item_disabled(option))
+		if option == -1:
+			continue
+		menu.id_pressed.emit(menu.get_item_id(option))
+		menu.hide()
+		grid._click(Vector2i(4, 0))
+		_check("ошибка выбора цели не расходует эссенцию и действие",
+			game.essence_of(1) == 4 and not caster.acted)
+		if spell == "Уничтожить фигуру":
+			grid._click(enemy.coord)
+			_check("уничтожение через меню", not game.units.has(enemy) and game.essence_of(1) == 0)
+		else:
+			grid._click(destination)
+			var created := game.unit_at(destination)
+			_check("фигура размещена через меню", created != null and game.essence_of(1) == 2)
+			if spell == "Воскрешение: Страж":
+				_check("воскрешена выбранная фигура и она ранена",
+					created == fallen and fallen.wounded)
+		_check("успешное заклинание тратит действие", caster.acted)
+	scene.queue_free()
 
 
 ## Убить victim боевой атакой attacker-а: переключаем ход на его владельца.
