@@ -30,6 +30,7 @@ var _actions: PanelContainer
 var _btn_move: TextureButton
 var _btn_attack: TextureButton
 var _btn_action: TextureButton
+var _spell_menu: PopupMenu
 var _stats: PanelContainer
 var _lbl_damage: Label
 var _lbl_damage_src: Label
@@ -43,6 +44,8 @@ var _boost_panel: PanelContainer
 var _move_panel: PanelContainer
 ## Панель ответа защитника: «Броня +1» за биомассу или пропустить (ADR-015).
 var _defend_panel: PanelContainer
+var _btn_armor: Button
+var _btn_skip_defense: Button
 var _btn_end: Button
 ## Подсказка ходит за курсором; на снимке её ставят в заданную точку.
 var _follow_mouse: bool = true
@@ -52,6 +55,11 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_actions()
+	_spell_menu = PopupMenu.new()
+	_spell_menu.name = "SpellMenu"
+	_spell_menu.id_pressed.connect(func(id: int): grid.choose_spell(
+		_spell_menu.get_item_metadata(_spell_menu.get_item_index(id))))
+	add_child(_spell_menu)
 	_build_stats()
 	_build_boost()
 	_build_move_boost()
@@ -68,6 +76,14 @@ func bind(grid_: HexGrid) -> void:
 	grid.action_changed.connect(_on_action_changed)
 	grid.tile_hovered_changed.connect(_on_tile_hovered_changed)
 	grid.defense_requested.connect(_on_defense_requested)
+	if grid.client != null:
+		grid.network_selection_changed.connect(_refresh_network_spell_button)
+		grid.network_spell_menu_requested.connect(_show_spell_menu)
+		grid.network_defense_changed.connect(_refresh_network_defense)
+		_btn_move.hide()
+		_btn_attack.hide()
+		_btn_action.tooltip_text = "Заклинания Некроманта"
+		_refresh_network_defense()
 
 
 # --- Построение --------------------------------------------------------------
@@ -218,10 +234,10 @@ func _build_defend() -> void:
 	title.add_theme_color_override("font_color", COLOR_ACCENT)
 	column.add_child(title)
 
-	var armor := _boost_button(column, "−1 биомасса: броня +1")
-	armor.pressed.connect(func(): grid.choose_defense(true))
-	var skip := _boost_button(column, "пропустить")
-	skip.pressed.connect(func(): grid.choose_defense(false))
+	_btn_armor = _boost_button(column, "−1 биомасса: броня +1")
+	_btn_armor.pressed.connect(func(): grid.choose_defense(true))
+	_btn_skip_defense = _boost_button(column, "пропустить")
+	_btn_skip_defense.pressed.connect(func(): grid.choose_defense(false))
 	_defend_panel.visible = false
 
 
@@ -334,7 +350,8 @@ func _on_selected_changed(unit: Unit) -> void:
 	selected = unit
 	_boost_panel.visible = false
 	_move_panel.visible = false
-	_defend_panel.visible = false
+	if grid.client == null:
+		_defend_panel.visible = false
 	_refresh_plaque(unit)
 	_refresh_stats_display()
 
@@ -361,11 +378,23 @@ func _on_action_changed(mode: String) -> void:
 
 func _on_defense_requested(unit: Unit) -> void:
 	_defend_panel.visible = true
-	_position_defend_panel(unit)
+	_position_defend_panel(grid.figure_screen_pos(unit))
 
 
-func _position_defend_panel(unit: Unit) -> void:
-	var pos := grid.figure_screen_pos(unit)
+func _refresh_network_defense() -> void:
+	var defense := grid.network_defense()
+	_btn_end.disabled = not defense.is_empty()
+	_defend_panel.visible = int(defense.get("player", 0)) == grid.client.seat and not defense.is_empty()
+	if not _defend_panel.visible:
+		return
+	var awaiting := grid.is_defense_reply_pending()
+	_btn_armor.disabled = awaiting
+	_btn_skip_defense.disabled = awaiting
+	var target: Array = defense["target"]
+	_position_defend_panel(grid.to_global(grid.hex_to_pixel(Vector2i(int(target[0]), int(target[1])))))
+
+
+func _position_defend_panel(pos: Vector2) -> void:
 	var view := get_viewport_rect().size
 	_defend_panel.reset_size()
 	var size: Vector2 = _defend_panel.size
@@ -401,13 +430,27 @@ func _refresh_plaque(unit: Unit) -> void:
 
 
 func _position_plaque(unit: Unit) -> void:
-	var pos := grid.figure_screen_pos(unit)
+	_position_plaque_at(grid.figure_screen_pos(unit))
+
+
+func _position_plaque_at(pos: Vector2) -> void:
 	var view := get_viewport_rect().size
 	var size := _actions.size
 	var target := pos + Vector2(grid.hex_size + 12.0, -size.y * 0.5)
 	target.x = clampf(target.x, 8.0, maxf(8.0, view.x - size.x - 8.0))
 	target.y = clampf(target.y, 8.0, maxf(8.0, view.y - size.y - 8.0))
 	_actions.position = target
+
+
+func _refresh_network_spell_button() -> void:
+	_actions.visible = grid.can_open_network_spells()
+	if not _actions.visible:
+		_spell_menu.hide()
+		return
+	_btn_action.show()
+	_btn_action.disabled = grid.is_spell_activation_pending()
+	_actions.reset_size()
+	_position_plaque_at(grid.network_spell_button_position())
 
 
 ## Панели биомассы всплывают под плашкой кнопок.
@@ -508,10 +551,31 @@ func _tile_lines(coord: Vector2i) -> Array[String]:
 func _choose(mode: String) -> void:
 	if grid == null:
 		return
+	if grid.client != null:
+		if mode == "action":
+			grid.request_network_spell_menu()
+		return
 	if mode == "action" and selected != null:
-		grid.status.emit(selected.ability_text)
+		if selected.abilities.has("cast_spell"):
+			_show_spell_menu()
+		else:
+			grid.status.emit(selected.ability_text)
 		return
 	grid.choose_action(mode)
+
+
+func _show_spell_menu() -> void:
+	var spells := grid.necromancer_spells()
+	if spells.is_empty():
+		return
+	_spell_menu.clear()
+	for spell in spells:
+		var index := _spell_menu.item_count
+		_spell_menu.add_item("%s (%d эсс.)" % [spell["label"], spell["cost"]])
+		_spell_menu.set_item_metadata(index, spell)
+		_spell_menu.set_item_disabled(index, not spell["available"])
+	var position_below := _actions.get_screen_position() + Vector2(0.0, _actions.size.y + 4.0)
+	_spell_menu.popup(Rect2i(Vector2i(position_below), Vector2i(280, 0)))
 
 
 func _refresh_resource() -> void:
