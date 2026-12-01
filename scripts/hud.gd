@@ -44,6 +44,8 @@ var _boost_panel: PanelContainer
 var _move_panel: PanelContainer
 ## Панель ответа защитника: «Броня +1» за биомассу или пропустить (ADR-015).
 var _defend_panel: PanelContainer
+var _btn_armor: Button
+var _btn_skip_defense: Button
 var _btn_end: Button
 ## Подсказка ходит за курсором; на снимке её ставят в заданную точку.
 var _follow_mouse: bool = true
@@ -77,9 +79,11 @@ func bind(grid_: HexGrid) -> void:
 	if grid.client != null:
 		grid.network_selection_changed.connect(_refresh_network_spell_button)
 		grid.network_spell_menu_requested.connect(_show_spell_menu)
+		grid.network_defense_changed.connect(_refresh_network_defense)
 		_btn_move.hide()
 		_btn_attack.hide()
 		_btn_action.tooltip_text = "Заклинания Некроманта"
+		_refresh_network_defense()
 
 
 # --- Построение --------------------------------------------------------------
@@ -230,10 +234,10 @@ func _build_defend() -> void:
 	title.add_theme_color_override("font_color", COLOR_ACCENT)
 	column.add_child(title)
 
-	var armor := _boost_button(column, "−1 биомасса: броня +1")
-	armor.pressed.connect(func(): grid.choose_defense(true))
-	var skip := _boost_button(column, "пропустить")
-	skip.pressed.connect(func(): grid.choose_defense(false))
+	_btn_armor = _boost_button(column, "−1 биомасса: броня +1")
+	_btn_armor.pressed.connect(func(): grid.choose_defense(true))
+	_btn_skip_defense = _boost_button(column, "пропустить")
+	_btn_skip_defense.pressed.connect(func(): grid.choose_defense(false))
 	_defend_panel.visible = false
 
 
@@ -346,7 +350,8 @@ func _on_selected_changed(unit: Unit) -> void:
 	selected = unit
 	_boost_panel.visible = false
 	_move_panel.visible = false
-	_defend_panel.visible = false
+	if grid.client == null:
+		_defend_panel.visible = false
 	_refresh_plaque(unit)
 	_refresh_stats_display()
 
@@ -373,11 +378,23 @@ func _on_action_changed(mode: String) -> void:
 
 func _on_defense_requested(unit: Unit) -> void:
 	_defend_panel.visible = true
-	_position_defend_panel(unit)
+	_position_defend_panel(grid.figure_screen_pos(unit))
 
 
-func _position_defend_panel(unit: Unit) -> void:
-	var pos := grid.figure_screen_pos(unit)
+func _refresh_network_defense() -> void:
+	var defense := grid.network_defense()
+	_btn_end.disabled = not defense.is_empty()
+	_defend_panel.visible = int(defense.get("player", 0)) == grid.client.seat and not defense.is_empty()
+	if not _defend_panel.visible:
+		return
+	var awaiting := grid.is_defense_reply_pending()
+	_btn_armor.disabled = awaiting
+	_btn_skip_defense.disabled = awaiting
+	var target: Array = defense["target"]
+	_position_defend_panel(grid.to_global(grid.hex_to_pixel(Vector2i(int(target[0]), int(target[1])))))
+
+
+func _position_defend_panel(pos: Vector2) -> void:
 	var view := get_viewport_rect().size
 	_defend_panel.reset_size()
 	var size: Vector2 = _defend_panel.size

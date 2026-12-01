@@ -12,6 +12,7 @@ signal tile_hovered_changed(coord: Vector2i, has_hover: bool)
 signal defense_requested(unit: Unit)
 signal network_selection_changed()
 signal network_spell_menu_requested()
+signal network_defense_changed()
 
 const SQRT3 := 1.7320508075688772
 const MAP_PATH := "res://assets/maps/data/1x1x1.json"
@@ -70,6 +71,8 @@ var pending_defense: bool = false
 var client: GameClient = null
 var _net_selected: Vector2i = NO_NETWORK_SELECTION
 var _spell_activation_pending := false
+var _defense_reply_id := 0
+var _seen_defense_id := 0
 
 
 func _ready() -> void:
@@ -101,6 +104,7 @@ func _setup_local() -> void:
 func _setup_network() -> void:
 	board.load_map(MatchSetup.MAP_PATH)
 	client = GameConfig.client
+	_seen_defense_id = int(network_defense().get("id", 0))
 	client.message_received.connect(_on_network_message)
 	set_process(true)
 
@@ -458,6 +462,14 @@ func set_move_boost(extra: int) -> void:
 ## Ответ защитника на отложенную атаку: усилить броню биомассой или пропустить,
 ## затем выполнить бросок.
 func choose_defense(boost: bool) -> void:
+	if client != null:
+		var defense := network_defense()
+		if int(defense.get("player", 0)) != client.seat or _defense_reply_id != 0:
+			return
+		_defense_reply_id = int(defense["id"])
+		client.intent("defend_attack", {"defense_id": _defense_reply_id, "boost": boost})
+		network_defense_changed.emit()
+		return
 	if not pending_defense:
 		return
 	var defender := game.pending_defender()
@@ -482,6 +494,8 @@ func _finish_attack() -> void:
 ## Сетевой клик: пустая клетка — движение, фигура соперника — атака.
 func _network_click(coord: Vector2i) -> void:
 	if int(client.state.get("winner", 0)) > 0:
+		return
+	if not network_defense().is_empty():
 		return
 	if int(client.state.get("current_player", 0)) != client.seat:
 		status.emit("Сейчас ход другого игрока.")
@@ -561,6 +575,14 @@ func _cast_network_spell(coord: Vector2i) -> void:
 	_clear_selection()
 
 
+func network_defense() -> Dictionary:
+	return client.state.get("pending_defense", {})
+
+
+func is_defense_reply_pending() -> bool:
+	return _defense_reply_id != 0
+
+
 func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
@@ -574,11 +596,26 @@ func _on_network_message(message: Dictionary) -> void:
 				status.emit("Атака: урон %d против защиты %d. %s" % [
 					int(result["damage"]), int(result["defense"]), reason])
 		"rejected":
+			if _defense_reply_id != 0:
+				_defense_reply_id = 0
+				network_defense_changed.emit()
 			if _spell_activation_pending:
 				_spell_activation_pending = false
 				network_selection_changed.emit()
 			status.emit(str(message.get("reason", "Сервер отклонил действие.")))
 		"state":
+			var defense := network_defense()
+			var defense_id := int(defense.get("id", 0))
+			if defense_id != _seen_defense_id:
+				_seen_defense_id = defense_id
+				_defense_reply_id = 0
+				if defense_id != 0:
+					_clear_selection()
+					if int(defense["player"]) == client.seat:
+						status.emit("Атака объявлена. Усильте броню биомассой или пропустите.")
+					else:
+						status.emit("Атака объявлена. Ждём ответа защитника.")
+				network_defense_changed.emit()
 			if _net_selected != NO_NETWORK_SELECTION and (int(client.state.get("current_player", 0)) != client.seat
 					or int(client.state.get("winner", 0)) > 0
 					or int(_network_unit_at(_net_selected).get("owner", 0)) != client.seat):
@@ -769,6 +806,9 @@ func _unhandled_input(event: InputEvent) -> void:
 ## Передать ход: пробел или кнопка «Конец хода» в HUD (на мобильных пробела нет).
 func end_turn() -> void:
 	if client != null:
+		if not network_defense().is_empty():
+			status.emit("Дождитесь ответа защитника.")
+			return
 		client.intent("end_turn")
 		_clear_selection()
 		status.emit("Ход передан (ждём сервер).")

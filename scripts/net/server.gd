@@ -158,7 +158,8 @@ func _resume_or_register(p: Dictionary, payload: Dictionary) -> void:
 		if payload.has("nick") and str(payload["nick"]) != "":
 			p["nick"] = str(payload["nick"])
 		_save_guest(p)
-	_send(p, {"type": "welcome", "payload": {"guest_id": p["id"], "nick": p["nick"]}})
+	_send(p, {"type": "welcome", "payload": {"guest_id": p["id"], "nick": p["nick"],
+		"next_seq": int(p["seq"]) + 1}})
 	if p["room"] != "" and rooms.has(p["room"]):
 		_send(p, {"type": "seat_assigned", "payload": {"invite_token": p["room"], "player": p["player"]}})
 		if rooms[p["room"]].get("game") != null:
@@ -205,10 +206,17 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 	if game == null:
 		_send(p, {"type": "rejected", "reason": "матч не начат"})
 		return
+	var action := str(payload.get("action", ""))
+	if action == "defend_attack":
+		_defend_attack(p, token, game, payload)
+		return
+	if game.pending_defender() != null:
+		_send(p, {"type": "rejected", "reason": "дождитесь ответа защитника"})
+		return
 	if game.current_player != int(p["player"]):
 		_send(p, {"type": "rejected", "reason": "сейчас ход другого игрока"})
 		return
-	match str(payload.get("action", "")):
+	match action:
 		"end_turn":
 			game.end_turn()
 			_broadcast(token, {"type": "state", "payload": _state(token)})
@@ -267,8 +275,39 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	if activate_on_attack and not game.activate(attacker):
 		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
 		return
-	var blow := game.attack(attacker, defender)
-	_broadcast(token, {"type": "event", "payload": blow})
+	var declaration := game.declare_attack(attacker, defender)
+	if not declaration["ok"]:
+		_send(p, {"type": "rejected", "reason": declaration["reason"]})
+		return
+	if game.can_defend_with_biomass(defender):
+		var room: Dictionary = rooms[token]
+		room["defense_id"] = int(room.get("defense_id", 0)) + 1
+	else:
+		_broadcast(token, {"type": "event", "payload": game.resolve_attack()})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _defend_attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	var defender := game.pending_defender()
+	if defender == null:
+		_send(p, {"type": "rejected", "reason": "нет атаки, ожидающей ответа"})
+		return
+	if defender.owner != int(p["player"]):
+		_send(p, {"type": "rejected", "reason": "ответить может только защитник"})
+		return
+	if payload.get("defense_id") != rooms[token].get("defense_id"):
+		_send(p, {"type": "rejected", "reason": "ответ устарел"})
+		return
+	var boost = payload.get("boost")
+	if not boost is bool:
+		_send(p, {"type": "rejected", "reason": "нужно выбрать усиление или пропуск"})
+		return
+	if boost:
+		var result := game.defend_with_biomass(defender)
+		if not result["ok"]:
+			_send(p, {"type": "rejected", "reason": result["reason"]})
+			return
+	_broadcast(token, {"type": "event", "payload": game.resolve_attack()})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
@@ -339,7 +378,7 @@ func _state(token: String) -> Dictionary:
 			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved,
 			"attacked": u.attacked, "acted": u.acted, "can_cast_spell": u.abilities.has("cast_spell"),
 			"kind": u.kind})
-	return {
+	var state := {
 		"current_player": game.current_player,
 		"turn_number": game.turn_number,
 		"round_number": game.round_number,
@@ -348,6 +387,11 @@ func _state(token: String) -> Dictionary:
 		"scores": game.scores.duplicate(),
 		"units": units,
 	}
+	var defender := game.pending_defender()
+	if defender != null:
+		state["pending_defense"] = {"id": rooms[token]["defense_id"], "player": defender.owner,
+			"target": [defender.coord.x, defender.coord.y]}
+	return state
 
 
 func _broadcast(token: String, msg: Dictionary) -> void:

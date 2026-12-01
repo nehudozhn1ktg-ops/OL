@@ -89,6 +89,7 @@ func _on_message(m) -> void:
 	match str(m.get("type", "")):
 		"welcome":
 			guest_id = int(m.get("payload", {}).get("guest_id", 0))
+			_seq = maxi(_seq, int(m.get("payload", {}).get("next_seq", 0)))
 		"room_created":
 			room_token = str(m.get("payload", {}).get("invite_token", ""))
 			seat = int(m.get("payload", {}).get("player", 0))
