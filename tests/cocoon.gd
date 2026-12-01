@@ -10,8 +10,14 @@ var checks: int = 0
 
 
 func _init() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
 	_test_cocoon()
 	_test_destroyed_cocoon()
+	_test_movement()
+	_test_local_board()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
@@ -82,8 +88,52 @@ func _test_destroyed_cocoon() -> void:
 	game.activate(attacker)
 	_check("противник разрушил кокон", game.attack_cocoon(attacker, cell)["destroyed"])
 	game.end_turn()
+	_check("после разрушения клетка снова доступна для хода", game.can_move(game.units[0], cell)["ok"])
 	_check("разрушенную фишку нельзя поставить снова", not game.place_cocoon(1, cell)["ok"])
 	game.setup(game.board, Dice.new(7))
 	game.factions[1] = "infected"
 	game.add_unit(1, Vector2i.ZERO)
 	_check("в новой партии доступен новый кокон", game.place_cocoon(1, cell)["ok"])
+
+
+func _test_movement() -> void:
+	var game := _make_game()
+	game.factions[1] = "infected"
+	var unit := game.add_unit(1, Vector2i.ZERO).configure("pawn", 2, 0, 0)
+	var cell := Vector2i(1, 0)
+	game.board.set_terrain(cell, Board.TERRAIN_BARRICADE)
+	_check("кокон нельзя поставить поверх баррикады", not game.place_cocoon(1, cell)["ok"])
+	game.board.set_terrain(cell, Board.TERRAIN_GRASS)
+	_check("отказ не потратил фишку", game.place_cocoon(1, cell)["ok"])
+	_check("нельзя встать на кокон", not game.move_unit(unit, cell))
+	_check("нельзя пройти через кокон за два шага", not game.can_move(unit, Vector2i(2, 0))["ok"])
+	_check("можно обойти кокон за три шага", game.can_move(unit, Vector2i(2, 0), 1)["ok"])
+
+
+func _test_local_board() -> void:
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	var hud: Hud = scene.get_node("UI/Hud")
+	var game := _make_game()
+	game.factions[1] = "infected"
+	game.add_unit(1, Vector2i.ZERO)
+	var enemy := game.add_unit(2, Vector2i(0, 1))
+	grid.game = game
+	grid.board = game.board
+	var button := hud.get_node_or_null("Cocoon") as Button
+	_check("на поле есть кнопка кокона", button != null)
+	if button != null:
+		var cell := Vector2i(1, 0)
+		button.pressed.emit()
+		_check("поле подсветило клетку постановки", grid.legal_cells.has(cell))
+		grid._click(cell)
+		_check("клик выставил кокон", game.cocoon_of(1) == cell)
+		hud._on_tile_hovered_changed(cell, true)
+		_check("подсказка называет выставленную фишку", hud._lbl_tooltip.text.begins_with("Кокон Заражённых"))
+		grid.end_turn()
+		grid.select_unit(enemy)
+		grid.choose_action("attack")
+		grid._click(cell)
+		_check("атака по кокону удалила фишку", game.cocoon.is_empty() and enemy.attacked)
+	scene.queue_free()

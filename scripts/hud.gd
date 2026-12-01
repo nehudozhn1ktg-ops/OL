@@ -50,6 +50,7 @@ var _btn_skip_defense: Button
 var _btn_end: Button
 var _btn_nature: Button
 var _btn_urn: Button
+var _btn_cocoon: Button
 ## Подсказка ходит за курсором; на снимке её ставят в заданную точку.
 var _follow_mouse: bool = true
 
@@ -71,6 +72,7 @@ func _ready() -> void:
 	_build_end_turn()
 	_build_nature_energy()
 	_build_urn()
+	_build_cocoon()
 	_refresh_resource()
 
 
@@ -366,6 +368,28 @@ func _refresh_urn() -> void:
 		_btn_urn.text = "%s · %d" % ["Урна потрачена" if urn["used"] else "Урна душ", urn["essence"]]
 
 
+func _build_cocoon() -> void:
+	_btn_cocoon = Button.new()
+	_btn_cocoon.name = "Cocoon"
+	_btn_cocoon.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_btn_cocoon.offset_left = -250.0
+	_btn_cocoon.offset_right = -12.0
+	_btn_cocoon.offset_top = 58.0
+	_btn_cocoon.offset_bottom = 96.0
+	_btn_cocoon.pressed.connect(func(): grid.choose_cocoon_placement())
+	_btn_cocoon.hide()
+	add_child(_btn_cocoon)
+
+
+func _refresh_cocoon() -> void:
+	var control := grid.cocoon_control() if grid != null else {}
+	_btn_cocoon.visible = not control.is_empty()
+	if _btn_cocoon.visible:
+		_btn_cocoon.disabled = not control["ok"]
+		_btn_cocoon.text = "Кокон · 0" if control["used"] else "Поставить кокон · 1"
+		_btn_cocoon.tooltip_text = str(control["reason"]) if _btn_cocoon.disabled else "Одна фишка за партию"
+
+
 func _panel_style(color: Color = Color(0.06, 0.07, 0.09, 0.88)) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = color
@@ -629,6 +653,8 @@ func _figure_lines(unit: Unit) -> Array[String]:
 
 
 func _tile_lines(coord: Vector2i) -> Array[String]:
+	if grid.has_cocoon_at(coord):
+		return ["Кокон Заражённых", "Занимает клетку. Уничтожается атакой с соседней клетки."]
 	var terrain := grid.board.terrain_at(coord)
 	var lines: Array[String] = ["Клетка: %s" % grid.terrain_name(terrain)]
 	var effect := grid.terrain_effect(terrain)
@@ -698,6 +724,7 @@ func _process(_delta: float) -> void:
 	_refresh_resource()
 	_refresh_nature_energy()
 	_refresh_urn()
+	_refresh_cocoon()
 	if _tooltip.visible and _follow_mouse:
 		var mouse := get_global_mouse_position()
 		var view := get_viewport_rect().size

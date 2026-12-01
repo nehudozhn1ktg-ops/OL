@@ -46,13 +46,19 @@ func _test_spells(game: Game) -> void:
 		_check("есть Некромант нежити", false)
 		return
 
+	# Стартовый отряд расставляется случайно. Для двух разных заклинаний
+	# выбираем две свободные клетки, чтобы призыв не занял цель воскрешения.
+	var caster_cell := Vector2i.ZERO
+	var empty := Vector2i(1, 0)
+	var resurrection_cell := Vector2i(-1, 0)
+	for coord in [caster_cell, empty, resurrection_cell]:
+		if not game.board.has_cell(coord) or game.unit_at(coord) != null:
+			_check("клетки тестовой расстановки свободны", false)
+			return
+		game.board.set_terrain(coord, Board.TERRAIN_GRASS)
+	caster.coord = caster_cell
 	var from := _coords(caster.coord)
-	var empty := caster.coord
-	for coord in game.board.neighbors(caster.coord):
-		if game.board.is_passable(coord) and game.unit_at(coord) == null:
-			empty = coord
-			break
-	_check("есть соседняя клетка для призыва", empty != caster.coord)
+	_check("есть соседняя клетка для призыва", game.board.distance(caster.coord, empty) == 1)
 	var summon := {"spell": "summon", "from": from, "target": _coords(empty), "unit_id": "miner"}
 	game.essence[2] = 4
 	var undead := clients[1]
@@ -132,10 +138,7 @@ func _test_spells(game: Game) -> void:
 	_check("сервер передал идентификатор своей погибшей фигуры", not fallen_id.is_empty())
 	_check("сервер не показал противнику список погибших",
 		not clients[0].state.has("necromancy"))
-	for coord in game.board.neighbors(caster.coord):
-		if game.board.is_passable(coord) and game.unit_at(coord) == null:
-			empty = coord
-			break
+	empty = resurrection_cell
 	var resurrect := {"spell": "resurrect", "from": from, "target": _coords(empty), "fallen_id": fallen_id}
 	var wrong_fallen := resurrect.duplicate()
 	wrong_fallen["fallen_id"] = str(victim.get_instance_id())

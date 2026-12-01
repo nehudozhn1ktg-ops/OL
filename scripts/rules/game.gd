@@ -273,6 +273,8 @@ func can_move(unit: Unit, to: Vector2i, extra_move: int = 0) -> Dictionary:
 		return {"ok": false, "reason": "эта фигура уже двигалась"}
 	if not board.has_cell(to):
 		return {"ok": false, "reason": "за пределами поля"}
+	if has_cocoon(to):
+		return {"ok": false, "reason": "клетку занимает кокон"}
 	var step: int = move_value(unit) + extra_move
 	if board.distance(unit.coord, to) > step:
 		return {"ok": false, "reason": "дальше, чем позволяет передвижение (%d)" % step}
@@ -288,6 +290,7 @@ func reachable(unit: Unit, extra_move: int = 0) -> Array[Vector2i]:
 		return result
 	var step: int = move_value(unit) + extra_move
 	var seen := {unit.coord: 0}
+	var cocoon_cells := cocoon.values()
 	var queue: Array = [[unit.coord, 0]]
 	while not queue.is_empty():
 		var entry: Array = queue.pop_front()
@@ -298,7 +301,7 @@ func reachable(unit: Unit, extra_move: int = 0) -> Array[Vector2i]:
 		for next in board.neighbors(current):
 			if seen.has(next):
 				continue
-			if not board.is_passable(next, unit.traits()):
+			if cocoon_cells.has(next) or not board.is_passable(next, unit.traits()):
 				continue
 			if unit_at(next) != null and not unit.abilities.has("air_phase"):
 				continue
@@ -501,7 +504,7 @@ func can_teleport(unit: Unit, to: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "фигура уже двигалась"}
 	if not board.has_cell(to):
 		return {"ok": false, "reason": "за пределами поля"}
-	if unit_at(to) != null:
+	if unit_at(to) != null or has_cocoon(to):
 		return {"ok": false, "reason": "клетка занята"}
 	if not board.is_passable(to):
 		return {"ok": false, "reason": "клетка непроходима"}
@@ -536,7 +539,7 @@ func can_pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "только пешку или командира"}
 	if board.distance(unit.coord, to) != 1:
 		return {"ok": false, "reason": "только на соседнюю от Магнетизма клетку"}
-	if not board.has_cell(to) or not board.is_passable(to) or unit_at(to) != null:
+	if not board.is_passable(to) or unit_at(to) != null or has_cocoon(to):
 		return {"ok": false, "reason": "клетка занята или непроходима"}
 	return {"ok": true, "reason": ""}
 
@@ -1015,7 +1018,7 @@ func can_place_barricade(player: int, coord: Vector2i) -> Dictionary:
 	if board.is_water(coord):
 		return {"ok": false, "reason": "на воду баррикаду ставить нельзя"}
 	var terrain: int = board.terrain_at(coord)
-	if terrain == Board.TERRAIN_FLAG or terrain == Board.TERRAIN_BARRICADE:
+	if terrain == Board.TERRAIN_FLAG or terrain == Board.TERRAIN_BARRICADE or has_cocoon(coord):
 		return {"ok": false, "reason": "клетка занята препятствием"}
 	if unit_at(coord) != null:
 		return {"ok": false, "reason": "клетка занята фигурой"}
@@ -1066,8 +1069,7 @@ func attack_barricade(attacker: Unit, coord: Vector2i) -> Dictionary:
 
 # --- Кокон возрождения заражённых --------------------------------------------
 
-## Поставить кокон на соседнюю незанятую клетку от своей фигуры (патч 7).
-func can_place_cocoon(player: int, coord: Vector2i) -> Dictionary:
+func can_use_cocoon(player: int) -> Dictionary:
 	if factions.get(player) != "infected":
 		return {"ok": false, "reason": "кокон доступен только Заражённым"}
 	if player != current_player:
@@ -1080,13 +1082,23 @@ func can_place_cocoon(player: int, coord: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "кокон уже стоит"}
 	if cocoon_used.get(player, false):
 		return {"ok": false, "reason": "фишка кокона уже израсходована"}
+	return {"ok": true, "reason": ""}
+
+
+## Поставить кокон на соседнюю незанятую клетку от своей фигуры (патч 7).
+func can_place_cocoon(player: int, coord: Vector2i) -> Dictionary:
+	var verdict := can_use_cocoon(player)
+	if not verdict["ok"]:
+		return verdict
 	if not board.has_cell(coord):
 		return {"ok": false, "reason": "клетка за пределами поля"}
 	if board.is_water(coord):
 		return {"ok": false, "reason": "на воду кокон ставить нельзя"}
+	if not board.is_passable(coord):
+		return {"ok": false, "reason": "клетка занята препятствием"}
 	if unit_at(coord) != null:
 		return {"ok": false, "reason": "клетка занята фигурой"}
-	if cocoon.values().has(coord):
+	if has_cocoon(coord):
 		return {"ok": false, "reason": "клетка занята коконом"}
 	var adjacent := false
 	for unit in units_of(player):
@@ -1111,18 +1123,35 @@ func cocoon_of(player: int) -> Vector2i:
 	return cocoon.get(player, Vector2i(-999999, -999999))
 
 
+func has_cocoon(coord: Vector2i) -> bool:
+	return cocoon.values().has(coord)
+
+
+func cocoon_placements(player: int) -> Array[Vector2i]:
+	var targets: Array[Vector2i] = []
+	if not can_use_cocoon(player)["ok"]:
+		return targets
+	for unit in units_of(player):
+		for coord in board.neighbors(unit.coord):
+			if not targets.has(coord) and can_place_cocoon(player, coord)["ok"]:
+				targets.append(coord)
+	return targets
+
+
 ## Кокон уничтожается атакой любой силы (без броска и очков).
-func can_attack_cocoon(attacker: Unit, coord: Vector2i) -> Dictionary:
-	if not cocoon.values().has(coord):
+func can_attack_cocoon(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
+	if not has_cocoon(coord):
 		return {"ok": false, "reason": "здесь нет кокона"}
 	if attacker.owner != current_player:
 		return {"ok": false, "reason": "сейчас ход другого игрока"}
-	if not attacker.activated:
+	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована"}
 	if not attacker.can_attack:
 		return {"ok": false, "reason": "эта фигура не может атаковать"}
 	if attacker.attacked:
 		return {"ok": false, "reason": "эта фигура уже атаковала"}
+	if attacker.acted and not attacker.abilities.has("heart_of_elements"):
+		return {"ok": false, "reason": "эта фигура уже потратила действие"}
 	if board.distance(attacker.coord, coord) != 1:
 		return {"ok": false, "reason": "атака только по соседней клетке"}
 	return {"ok": true, "reason": ""}
@@ -1220,7 +1249,7 @@ func can_resurrect_elemental(unit: Unit, at: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "возрождение только на соседнюю клетку"}
 	if not board.is_passable(at):
 		return {"ok": false, "reason": "клетка непроходима"}
-	if unit_at(at) != null:
+	if unit_at(at) != null or has_cocoon(at):
 		return {"ok": false, "reason": "клетка занята"}
 	return {"ok": true, "reason": ""}
 
@@ -1278,7 +1307,7 @@ func _valid_spawn_cell(caster: Unit, at: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "призыв только на соседнюю клетку"}
 	if not board.is_passable(at):
 		return {"ok": false, "reason": "клетка непроходима"}
-	if unit_at(at) != null:
+	if unit_at(at) != null or has_cocoon(at):
 		return {"ok": false, "reason": "клетка занята"}
 	return {"ok": true, "reason": ""}
 

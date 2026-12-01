@@ -228,6 +228,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_move(p, token, game, payload)
 		"attack":
 			_attack(p, token, game, payload)
+		"place_cocoon":
+			_place_cocoon(p, token, game, payload)
 		"cast_spell":
 			_cast_spell(p, token, game, payload)
 		"nature_energy":
@@ -272,22 +274,33 @@ func _move(p: Dictionary, token: String, game: Game, payload: Dictionary) -> voi
 
 
 func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты атаки"})
+		return
 	var attacker := game.unit_at(_coord(payload.get("from")))
-	var defender := game.unit_at(_coord(payload.get("target")))
+	var target := _coord(payload.get("target"))
+	var defender := game.unit_at(target)
 	if attacker == null:
 		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
 		return
-	if defender == null:
+	var cocoon_target := game.has_cocoon(target)
+	if defender == null and not cocoon_target:
 		_send(p, {"type": "rejected", "reason": "нет цели на этой клетке"})
 		return
 	# Клик по цели может активировать фигуру. Проверяем цель до расхода активации.
 	var activate_on_attack := bool(payload.get("activate", false)) and not attacker.activated
-	var verdict := game.can_attack(attacker, defender, 0, not activate_on_attack)
+	var verdict := (game.can_attack_cocoon(attacker, target, not activate_on_attack) if cocoon_target
+		else game.can_attack(attacker, defender, 0, not activate_on_attack))
 	if not verdict["ok"]:
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
 		return
 	if activate_on_attack and not game.activate(attacker):
 		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
+		return
+	if cocoon_target:
+		var outcome := game.attack_cocoon(attacker, target)
+		_broadcast(token, {"type": "event", "payload": {"kind": "cocoon", "reason": outcome["reason"]}})
+		_broadcast(token, {"type": "state", "payload": _state(token)})
 		return
 	var declaration := game.declare_attack(attacker, defender)
 	if not declaration["ok"]:
@@ -352,7 +365,7 @@ func _coord(v) -> Vector2i:
 	return Vector2i(-999999, -999999)
 
 
-func _valid_spell_coord(value: Variant) -> bool:
+func _valid_coord(value: Variant) -> bool:
 	if not value is Array or value.size() != 2:
 		return false
 	for component in value:
@@ -364,11 +377,23 @@ func _valid_spell_coord(value: Variant) -> bool:
 	return true
 
 
+func _place_cocoon(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты кокона"})
+		return
+	var result := game.place_cocoon(int(p["player"]), _coord(payload["target"]))
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	_broadcast(token, {"type": "event", "payload": {"kind": "cocoon", "reason": result["reason"]}})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
 func _cast_spell(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
 	if game.winner != 0:
 		_send(p, {"type": "rejected", "reason": "партия завершена"})
 		return
-	if not _valid_spell_coord(payload.get("from")) or not _valid_spell_coord(payload.get("target")):
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
 		_send(p, {"type": "rejected", "reason": "неверные координаты заклинания"})
 		return
 	var caster := game.unit_at(_coord(payload["from"]))
@@ -417,6 +442,10 @@ func _state(token: String) -> Dictionary:
 			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved,
 			"attacked": u.attacked, "acted": u.acted, "can_cast_spell": u.abilities.has("cast_spell"),
 			"kind": u.kind})
+	var cocoons: Array[Dictionary] = []
+	for player in game.cocoon:
+		var coord: Vector2i = game.cocoon[player]
+		cocoons.append({"owner": int(player), "q": coord.x, "r": coord.y})
 	var nature_energy := {}
 	if game.factions.get(game.current_player) == "elves" and game.winner == 0:
 		nature_energy = game.can_use_nature_energy(game.current_player)
@@ -431,7 +460,17 @@ func _state(token: String) -> Dictionary:
 		"nature_energy": nature_energy,
 		"urns": urns,
 		"units": units,
+		"cocoons": cocoons,
 	}
+	var current := game.current_player
+	if game.factions.get(current) == "infected" and game.winner == 0:
+		var control := game.can_use_cocoon(current)
+		var placements: Array = []
+		for coord in game.cocoon_placements(current):
+			placements.append([coord.x, coord.y])
+		control["targets"] = placements
+		control["used"] = bool(game.cocoon_used.get(current, false))
+		state["cocoon_control"] = control
 	var defender := game.pending_defender()
 	if defender != null:
 		state["pending_defense"] = {"id": rooms[token]["defense_id"], "player": defender.owner,

@@ -156,6 +156,31 @@ func _test_match() -> void:
 	var urn: Dictionary = clients[1].last("state").get("payload", {}).get("urns", {}).get("2", {})
 	_check("сервер вернул стартовую эссенцию", int(urn.get("essence", -1)) == 1)
 
+	for i in [2, 3]:
+		clients[i].send({"type": "intent", "payload": {"action": "end_turn"}})
+		_pump(server, clients, 120)
+	var game: Game = server.rooms[token]["game"]
+	for coord in [Vector2i.ZERO, Vector2i(1, 0), Vector2i(0, 1)]:
+		game.board.set_terrain(coord, Board.TERRAIN_GRASS)
+	game.add_unit(1, Vector2i.ZERO)
+	var cocoon_attacker := game.add_unit(2, Vector2i(0, 1))
+	clients[0].send({"type": "intent", "payload": {"action": "place_cocoon", "target": [1, 0]}})
+	_pump(server, clients, 120)
+	_check("сетевой кокон появился у четырёх клиентов", clients.all(func(client: Client):
+		var cocoons: Array = client.last("state").get("payload", {}).get("cocoons", [])
+		return cocoons.size() == 1 and int(cocoons[0].get("owner", 0)) == 1))
+	clients[0].send({"type": "intent", "payload": {"action": "move", "from": [0, 0], "to": [1, 0]}})
+	_pump(server, clients, 120)
+	_check("сервер не разрешает шаг на кокон", str(clients[0].last("rejected").get("reason", "")).contains("кокон"))
+	clients[0].send({"type": "intent", "payload": {"action": "end_turn"}})
+	_pump(server, clients, 120)
+	clients[1].send({"type": "intent", "payload": {
+		"action": "attack", "from": [0, 1], "target": [1, 0], "activate": true}})
+	_pump(server, clients, 120)
+	_check("атака разрушила кокон и потратила действие", game.cocoon.is_empty() and cocoon_attacker.attacked)
+	_check("после разрушения кокон исчез у четырёх клиентов", clients.all(func(client: Client):
+		return client.last("state").get("payload", {}).get("cocoons", []).is_empty()))
+
 	server.stop()
 	for c in clients:
 		c.ws.close()
