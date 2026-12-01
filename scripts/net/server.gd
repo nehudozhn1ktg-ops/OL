@@ -258,9 +258,14 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	if defender == null:
 		_send(p, {"type": "rejected", "reason": "нет цели на этой клетке"})
 		return
-	var verdict := game.can_attack(attacker, defender)
+	# Клик по цели может активировать фигуру. Проверяем цель до расхода активации.
+	var activate_on_attack := bool(payload.get("activate", false)) and not attacker.activated
+	var verdict := game.can_attack(attacker, defender, 0, not activate_on_attack)
 	if not verdict["ok"]:
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
+		return
+	if activate_on_attack and not game.activate(attacker):
+		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
 		return
 	var blow := game.attack(attacker, defender)
 	_broadcast(token, {"type": "event", "payload": blow})

@@ -40,6 +40,7 @@ const COLOR_HOVER := Color("#f0f0f0")
 const COLOR_SELECTED := Color("#ffd447")
 const COLOR_MOVE_HINT := Color("#ffffff")
 const COLOR_ATTACK := Color("#ff6b5a")
+const NO_NETWORK_SELECTION := Vector2i(-999999, -999999)
 
 @export var hex_size: float = 42.0
 @export var map_radius: int = 3
@@ -65,7 +66,7 @@ var faction_ids: Dictionary = {}
 var pending_defense: bool = false
 ## Сетевой режим (NET-001): клиент и выбранная клетка (без локального Unit).
 var client: GameClient = null
-var _net_selected: Vector2i = Vector2i(-999999, -999999)
+var _net_selected: Vector2i = NO_NETWORK_SELECTION
 
 
 func _ready() -> void:
@@ -97,6 +98,7 @@ func _setup_local() -> void:
 func _setup_network() -> void:
 	board.load_map(MatchSetup.MAP_PATH)
 	client = GameConfig.client
+	client.message_received.connect(_on_network_message)
 	set_process(true)
 
 
@@ -493,21 +495,57 @@ func _finish_attack() -> void:
 	status.emit(text)
 
 
-## Сетевой клик: выбрать свою фигуру, затем клик по клетке — сходить.
+## Сетевой клик: пустая клетка — движение, фигура соперника — атака.
 func _network_click(coord: Vector2i) -> void:
-	for u in client.state.get("units", []):
-		if int(u.get("owner", 0)) == client.seat and int(u["q"]) == coord.x and int(u["r"]) == coord.y:
-			_net_selected = coord
-			status.emit("Фигура выбрана — кликните по клетке, чтобы пойти.")
-			queue_redraw()
-			return
+	if int(client.state.get("winner", 0)) > 0:
+		return
+	if int(client.state.get("current_player", 0)) != client.seat:
+		status.emit("Сейчас ход другого игрока.")
+		return
+	var clicked := _network_unit_at(coord)
+	if int(clicked.get("owner", 0)) == client.seat:
+		_net_selected = coord
+		status.emit("Выбрана фигура. Пустая клетка — движение, фигура соперника — атака.")
+		queue_redraw()
+		return
 	if board.has_cell(_net_selected):
-		client.intent("move", {"from": [_net_selected.x, _net_selected.y], "to": [coord.x, coord.y]})
-		_net_selected = Vector2i(-999999, -999999)
-		status.emit("Ход отправлен серверу.")
+		var from := [_net_selected.x, _net_selected.y]
+		if clicked.is_empty():
+			client.intent("move", {"from": from, "to": [coord.x, coord.y]})
+			status.emit("Передвижение отправлено серверу.")
+		else:
+			client.intent("attack", {"from": from, "target": [coord.x, coord.y], "activate": true})
+			status.emit("Атака отправлена серверу.")
+		_net_selected = NO_NETWORK_SELECTION
 		queue_redraw()
 		return
 	status.emit("Клетка (%d, %d) · %s" % [coord.x, coord.y, terrain_name(board.terrain_at(coord))])
+
+
+func _network_unit_at(coord: Vector2i) -> Dictionary:
+	for unit in client.state.get("units", []):
+		if int(unit["q"]) == coord.x and int(unit["r"]) == coord.y:
+			return unit
+	return {}
+
+
+func _on_network_message(message: Dictionary) -> void:
+	match message.get("type", ""):
+		"event":
+			var result: Dictionary = message.get("payload", {})
+			if result.has("damage") and result.has("defense"):
+				var reason := str(result.get("reason", ""))
+				if reason.is_empty():
+					reason = "Цель защитилась."
+				status.emit("Атака: урон %d против защиты %d. %s" % [
+					int(result["damage"]), int(result["defense"]), reason])
+		"rejected":
+			status.emit(str(message.get("reason", "Сервер отклонил действие.")))
+		"state":
+			if _net_selected != NO_NETWORK_SELECTION and (int(client.state.get("current_player", 0)) != client.seat
+					or int(client.state.get("winner", 0)) > 0
+					or int(_network_unit_at(_net_selected).get("owner", 0)) != client.seat):
+				_net_selected = NO_NETWORK_SELECTION
 
 
 func _click(coord: Vector2i) -> void:
@@ -585,6 +623,7 @@ func _click(coord: Vector2i) -> void:
 
 
 func _clear_selection() -> void:
+	_net_selected = NO_NETWORK_SELECTION
 	selected_unit = null
 	action_mode = ""
 	selected_spell.clear()
@@ -687,7 +726,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func end_turn() -> void:
 	if client != null:
 		client.intent("end_turn")
-		_net_selected = Vector2i(-999999, -999999)
+		_net_selected = NO_NETWORK_SELECTION
 		status.emit("Ход передан (ждём сервер).")
 		queue_redraw()
 		return
