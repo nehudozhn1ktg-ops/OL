@@ -195,6 +195,8 @@ func defense_bonus(unit: Unit, distance: int = 1) -> int:
 
 ## Дальность атаки фигуры в клетках (1 — только соседняя).
 func attack_range(unit: Unit) -> int:
+	if unit.abilities.has("melee_attack_only"):
+		return 1
 	var r: int = maxi(1, unit.range)
 	if unit.abilities.has("bolt_range_bonus") or _has_elemental_ability(unit, "bolt_range_bonus"):
 		r += 1
@@ -554,7 +556,9 @@ func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0) -> Diction
 		return {"ok": false, "reason": "фигура уже потратила действие (атака или действие)"}
 	if attacker.owner == defender.owner:
 		return {"ok": false, "reason": "своих не атакуют"}
-	var reach: int = attack_range(attacker) + extra_range
+	var reach: int = attack_range(attacker)
+	if not attacker.abilities.has("melee_attack_only"):
+		reach += extra_range
 	var dist: int = board.distance(attacker.coord, defender.coord)
 	if dist > 1 and defender.abilities.has("heat_shield"):
 		return {"ok": false, "reason": "цель невосприимчива к дальним атакам"}
@@ -573,7 +577,7 @@ func attack(attacker: Unit, defender: Unit, bonus: Dictionary = {}) -> Dictionar
 			"wounded": false, "coin": "", "reason": verdict["reason"]}
 
 	attacker.attacked = true
-	return _strike(attacker, defender, int(bonus.get("damage", 0)))
+	return _resolve_attack_strike(attacker, defender, int(bonus.get("damage", 0)))
 
 
 ## Атака с усилением биомассой: 1 биомасса = +1 урон, 2 = +1 дальность.
@@ -593,7 +597,7 @@ func attack_with_biomass(attacker: Unit, defender: Unit,
 
 	spend_biomass(attacker.owner, cost)
 	attacker.attacked = true
-	return _strike(attacker, defender, 1 if damage_up else 0)
+	return _resolve_attack_strike(attacker, defender, 1 if damage_up else 0)
 
 
 ## Всплеск эссенции (ADR-011): 1 эссенция — кубик атаки минимум 3. Только атака,
@@ -608,7 +612,7 @@ func attack_with_surge(attacker: Unit, defender: Unit) -> Dictionary:
 			"wounded": false, "coin": "", "reason": "не хватает эссенции для всплеска"}
 	spend_essence(attacker.owner, 1)
 	attacker.attacked = true
-	return _strike(attacker, defender, 0, 3)
+	return _resolve_attack_strike(attacker, defender, 0, 3)
 
 
 # --- Двухфазная атака (ADR-015): броня биомассой в ответ -----------------------
@@ -687,7 +691,22 @@ func resolve_attack() -> Dictionary:
 	var extra_damage: int = pending_attack["extra_damage"]
 	var min_attack: int = pending_attack["min_attack"]
 	pending_attack.clear()
-	return _strike(attacker, defender, extra_damage, min_attack)
+	return _resolve_attack_strike(attacker, defender, extra_damage, min_attack)
+
+
+func _resolve_attack_strike(attacker: Unit, defender: Unit, extra_damage: int, min_attack: int = 1) -> Dictionary:
+	var blow := _strike(attacker, defender, extra_damage, min_attack)
+	if blow["hit"] or not defender.abilities.has("counterattack_if_defended_in_melee"):
+		return blow
+	if not defender.can_attack or board.distance(attacker.coord, defender.coord) != 1:
+		return blow
+
+	var counter := _strike(defender, attacker)
+	blow["counterattack"] = counter
+	var outcome: String = counter["reason"] if counter["hit"] else "Нападающий защитился"
+	blow["reason"] = "%s контратакует (%d против %d). %s" % [
+		defender.name_ru, counter["damage"], counter["defense"], outcome]
+	return blow
 
 
 ## Ледяное копьё Льда (патч 7): действие, наносит 4 урона (плюс бонусы).
