@@ -28,7 +28,7 @@ func _run() -> void:
 		clients[i].join_room(token)
 	_pump()
 	if server.rooms.has(token) and server.rooms[token].has("game"):
-		_test_defense(server.rooms[token]["game"])
+		_test_defense(token, server.rooms[token]["game"])
 	else:
 		_check("матч стартовал", false)
 	server.stop()
@@ -38,7 +38,7 @@ func _run() -> void:
 	quit(0 if failures == 0 else 1)
 
 
-func _test_defense(game: Game) -> void:
+func _test_defense(token: String, game: Game) -> void:
 	var from := Vector2i.ZERO
 	var to := Vector2i(1, 0)
 	_check("тестовые клетки есть на карте", game.board.has_cell(from) and game.board.has_cell(to))
@@ -59,6 +59,8 @@ func _test_defense(game: Game) -> void:
 	_pump()
 	var pending: Dictionary = clients[0].state.get("pending_defense", {})
 	var id := int(pending.get("id", -1))
+	var first_remaining := int(pending.get("remaining_ms", 0))
+	_check("у защитника до 30 секунд на ответ", first_remaining > 29000 and first_remaining <= 30000)
 	_check("атака ждёт именно заражённого защитника", int(pending.get("player", 0)) == 1)
 	_check("до ответа кубики не брошены", game.dice.forced_rolls.size() == 2)
 	_check("до ответа у всех нет результата", clients.all(func(client: GameClient): return client.events.is_empty()))
@@ -79,12 +81,15 @@ func _test_defense(game: Game) -> void:
 	_pump()
 	_check("после переподключения вернулась та же пауза",
 		int(clients[0].state.get("pending_defense", {}).get("id", -2)) == id and id > 0)
+	var resumed_remaining := int(clients[0].state.get("pending_defense", {}).get("remaining_ms", 0))
+	_check("переподключение не сбросило время", resumed_remaining > 0 and resumed_remaining < first_remaining)
 	GameConfig.online = true
 	GameConfig.client = clients[0]
 	var scene := preload("res://scenes/main.tscn").instantiate()
 	root.add_child(scene)
 	var hud: Hud = scene.get_node("UI/Hud")
 	_check("панель ответа открылась из снимка матча", hud._defend_panel.visible)
+	_check("на панели показано оставшееся время", hud._defend_title.text.begins_with("Ответ биомассой — "))
 	_press_defense(hud, "броня")
 	_pump()
 	_check("биомасса списалась ровно один раз", game.biomass_of(1) == 1)
@@ -120,9 +125,41 @@ func _test_defense(game: Game) -> void:
 	_check("без биомассы атака сразу разрешается",
 		not clients[0].state.has("pending_defense") and clients[0].events.size() == event_count + 1)
 	_check("активация атакующего сохранилась", attacker.activated)
+	_test_timeout(token, game, defender, attack)
 	scene.queue_free()
 	GameConfig.online = false
 	GameConfig.client = null
+
+
+func _test_timeout(token: String, game: Game, defender: Unit, attack: Dictionary) -> void:
+	_next_active_turn()
+	game.biomass[1] = 1
+	defender.wounded = false
+	game.dice.force([4, 1], ["white"])
+	var event_count := clients[0].events.size()
+	clients[1].intent("attack", attack)
+	_pump()
+	var id := int(clients[0].state.get("pending_defense", {}).get("id", -1))
+	# Сдвигаем дедлайн уже объявленной атаки, чтобы тест не ждал 30 секунд.
+	server.rooms[token]["defense_deadline_ms"] = Time.get_ticks_msec()
+	clients[0].intent("defend_attack", {"defense_id": id, "boost": true})
+	_pump()
+	_check("по таймеру бросок выполнен без усиления", defender.wounded and game.biomass_of(1) == 1)
+	_check("поздний ответ не запускает второй бросок",
+		clients[0].events.size() == event_count + 1 and _rejected(0).contains("нет атаки"))
+	_check("четыре клиента получили признак истечения времени", clients.all(func(client: GameClient):
+		return bool(client.events.back().get("defense_timed_out", false)) and not client.state.has("pending_defense")))
+
+	_next_active_turn()
+	game.dice.force([1, 4])
+	clients[1].intent("attack", attack)
+	_pump()
+	clients[0].ws.close()
+	_pump()
+	server.rooms[token]["defense_deadline_ms"] = Time.get_ticks_msec()
+	_pump()
+	_check("отключение защитника не останавливает таймер",
+		game.pending_defender() == null and bool(clients[1].events.back().get("defense_timed_out", false)))
 
 
 func _press_defense(hud: Hud, text: String) -> void:

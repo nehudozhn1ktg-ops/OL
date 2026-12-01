@@ -10,6 +10,7 @@ extends RefCounted
 ## choose_faction / intent / state / event.
 
 const MAX_SEATS := 4
+const DEFENSE_TIMEOUT_MS := 30000
 
 var tcp: TCPServer = null
 ## invite_token -> {seats: {seat:int -> peer_id}}
@@ -46,6 +47,7 @@ func room_count() -> int:
 ## Один шаг сервера: принять новые соединения, разобрать входящие, вычистить
 ## закрытые. Зовётся в цикле (headless server) или из теста.
 func poll() -> void:
+	_expire_defense_waits()
 	while tcp != null and tcp.is_connection_available():
 		var ws := WebSocketPeer.new()
 		ws.accept_stream(tcp.take_connection())
@@ -282,9 +284,10 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	if game.can_defend_with_biomass(defender):
 		var room: Dictionary = rooms[token]
 		room["defense_id"] = int(room.get("defense_id", 0)) + 1
+		room["defense_deadline_ms"] = Time.get_ticks_msec() + DEFENSE_TIMEOUT_MS
+		_broadcast(token, {"type": "state", "payload": _state(token)})
 	else:
-		_broadcast(token, {"type": "event", "payload": game.resolve_attack()})
-	_broadcast(token, {"type": "state", "payload": _state(token)})
+		_finish_network_attack(token, game)
 
 
 func _defend_attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
@@ -298,6 +301,10 @@ func _defend_attack(p: Dictionary, token: String, game: Game, payload: Dictionar
 	if payload.get("defense_id") != rooms[token].get("defense_id"):
 		_send(p, {"type": "rejected", "reason": "ответ устарел"})
 		return
+	if int(rooms[token]["defense_deadline_ms"]) <= Time.get_ticks_msec():
+		_finish_network_attack(token, game, true)
+		_send(p, {"type": "rejected", "reason": "время ответа истекло"})
+		return
 	var boost = payload.get("boost")
 	if not boost is bool:
 		_send(p, {"type": "rejected", "reason": "нужно выбрать усиление или пропуск"})
@@ -307,7 +314,23 @@ func _defend_attack(p: Dictionary, token: String, game: Game, payload: Dictionar
 		if not result["ok"]:
 			_send(p, {"type": "rejected", "reason": result["reason"]})
 			return
-	_broadcast(token, {"type": "event", "payload": game.resolve_attack()})
+	_finish_network_attack(token, game)
+
+
+func _expire_defense_waits() -> void:
+	var now := Time.get_ticks_msec()
+	for token in rooms:
+		var room: Dictionary = rooms[token]
+		if room.has("defense_deadline_ms") and int(room["defense_deadline_ms"]) <= now:
+			_finish_network_attack(token, room["game"], true)
+
+
+func _finish_network_attack(token: String, game: Game, timed_out: bool = false) -> void:
+	rooms[token].erase("defense_deadline_ms")
+	var blow := game.resolve_attack()
+	if timed_out:
+		blow["defense_timed_out"] = true
+	_broadcast(token, {"type": "event", "payload": blow})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
@@ -390,7 +413,8 @@ func _state(token: String) -> Dictionary:
 	var defender := game.pending_defender()
 	if defender != null:
 		state["pending_defense"] = {"id": rooms[token]["defense_id"], "player": defender.owner,
-			"target": [defender.coord.x, defender.coord.y]}
+			"target": [defender.coord.x, defender.coord.y],
+			"remaining_ms": maxi(0, int(rooms[token]["defense_deadline_ms"]) - Time.get_ticks_msec())}
 	return state
 
 

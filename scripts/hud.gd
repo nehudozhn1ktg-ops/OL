@@ -44,6 +44,7 @@ var _boost_panel: PanelContainer
 var _move_panel: PanelContainer
 ## Панель ответа защитника: «Броня +1» за биомассу или пропустить (ADR-015).
 var _defend_panel: PanelContainer
+var _defend_title: Label
 var _btn_armor: Button
 var _btn_skip_defense: Button
 var _btn_end: Button
@@ -228,11 +229,11 @@ func _build_defend() -> void:
 	column.add_theme_constant_override("separation", 6)
 	_defend_panel.add_child(column)
 
-	var title := Label.new()
-	title.text = "Защитник: ответ биомассой"
-	title.add_theme_font_size_override("font_size", 16)
-	title.add_theme_color_override("font_color", COLOR_ACCENT)
-	column.add_child(title)
+	_defend_title = Label.new()
+	_defend_title.text = "Защитник: ответ биомассой"
+	_defend_title.add_theme_font_size_override("font_size", 16)
+	_defend_title.add_theme_color_override("font_color", COLOR_ACCENT)
+	column.add_child(_defend_title)
 
 	_btn_armor = _boost_button(column, "−1 биомасса: броня +1")
 	_btn_armor.pressed.connect(func(): grid.choose_defense(true))
@@ -387,11 +388,18 @@ func _refresh_network_defense() -> void:
 	_defend_panel.visible = int(defense.get("player", 0)) == grid.client.seat and not defense.is_empty()
 	if not _defend_panel.visible:
 		return
-	var awaiting := grid.is_defense_reply_pending()
-	_btn_armor.disabled = awaiting
-	_btn_skip_defense.disabled = awaiting
+	_refresh_defense_countdown()
 	var target: Array = defense["target"]
 	_position_defend_panel(grid.to_global(grid.hex_to_pixel(Vector2i(int(target[0]), int(target[1])))))
+
+
+func _refresh_defense_countdown() -> void:
+	var remaining := grid.network_defense_remaining_ms()
+	var can_reply := not grid.is_defense_reply_pending() and remaining != 0
+	_btn_armor.disabled = not can_reply
+	_btn_skip_defense.disabled = not can_reply
+	if remaining >= 0:
+		_defend_title.text = "Ответ биомассой — %d с" % ceili(float(remaining) / 1000.0)
 
 
 func _position_defend_panel(pos: Vector2) -> void:
@@ -604,6 +612,8 @@ func show_tooltip_at(unit: Unit, at: Vector2) -> void:
 
 
 func _process(_delta: float) -> void:
+	if grid != null and grid.client != null and _defend_panel.visible:
+		_refresh_defense_countdown()
 	_refresh_resource()
 	if _tooltip.visible and _follow_mouse:
 		var mouse := get_global_mouse_position()

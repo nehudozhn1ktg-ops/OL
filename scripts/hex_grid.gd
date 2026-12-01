@@ -73,6 +73,7 @@ var _net_selected: Vector2i = NO_NETWORK_SELECTION
 var _spell_activation_pending := false
 var _defense_reply_id := 0
 var _seen_defense_id := 0
+var _defense_deadline_ms := -1
 
 
 func _ready() -> void:
@@ -105,6 +106,7 @@ func _setup_network() -> void:
 	board.load_map(MatchSetup.MAP_PATH)
 	client = GameConfig.client
 	_seen_defense_id = int(network_defense().get("id", 0))
+	_sync_network_defense_clock(network_defense())
 	client.message_received.connect(_on_network_message)
 	set_process(true)
 
@@ -466,6 +468,8 @@ func choose_defense(boost: bool) -> void:
 		var defense := network_defense()
 		if int(defense.get("player", 0)) != client.seat or _defense_reply_id != 0:
 			return
+		if network_defense_remaining_ms() == 0:
+			return
 		_defense_reply_id = int(defense["id"])
 		client.intent("defend_attack", {"defense_id": _defense_reply_id, "boost": boost})
 		network_defense_changed.emit()
@@ -583,6 +587,18 @@ func is_defense_reply_pending() -> bool:
 	return _defense_reply_id != 0
 
 
+func network_defense_remaining_ms() -> int:
+	if _defense_deadline_ms < 0:
+		return -1
+	return maxi(0, _defense_deadline_ms - Time.get_ticks_msec())
+
+
+func _sync_network_defense_clock(defense: Dictionary) -> void:
+	_defense_deadline_ms = -1
+	if defense.has("remaining_ms"):
+		_defense_deadline_ms = Time.get_ticks_msec() + int(defense["remaining_ms"])
+
+
 func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
@@ -593,6 +609,8 @@ func _on_network_message(message: Dictionary) -> void:
 				var reason := str(result.get("reason", ""))
 				if reason.is_empty():
 					reason = "Цель защитилась."
+				if result.get("defense_timed_out", false):
+					reason += " Время ответа истекло."
 				status.emit("Атака: урон %d против защиты %d. %s" % [
 					int(result["damage"]), int(result["defense"]), reason])
 		"rejected":
@@ -605,6 +623,7 @@ func _on_network_message(message: Dictionary) -> void:
 			status.emit(str(message.get("reason", "Сервер отклонил действие.")))
 		"state":
 			var defense := network_defense()
+			_sync_network_defense_clock(defense)
 			var defense_id := int(defense.get("id", 0))
 			if defense_id != _seen_defense_id:
 				_seen_defense_id = defense_id
