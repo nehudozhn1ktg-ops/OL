@@ -183,7 +183,11 @@ func _test_timeout(token: String, game: Game, defender: Unit, attack: Dictionary
 		return bool(client.events.back().get("defense_timed_out", false)) and not client.state.has("pending_defense")))
 	clients[1].intent("use_urn_of_souls")
 	_pump()
-	_check("после броска урна снова доступна", game.urn_used.get(2, false) and game.essence_of(2) == Game.ESSENCE_MAX)
+	_check("в своём ходе после броска Нежить впервые использовала урну",
+		game.urn_used.get(2, false) and game.essence_of(2) == Game.ESSENCE_MAX)
+	clients[1].intent("use_urn_of_souls")
+	_pump()
+	_check("второе использование урны отклонено", _rejected(1).contains("уже использована"))
 
 	_next_active_turn()
 	game.dice.force([1, 4])

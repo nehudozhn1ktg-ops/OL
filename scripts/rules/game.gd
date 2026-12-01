@@ -86,6 +86,8 @@ var essence_at_turn_start: int = 0
 var barricades: Dictionary = {}
 ## Кокон заражённых: player -> клетка кокона (возрождение первой погибшей).
 var cocoon: Dictionary = {}
+## Кто уже выставил свою единственную фишку в этой партии.
+var cocoon_used: Dictionary = {}
 ## Магический щит Эфиральда: player -> остаток щитов (0–3).
 var shield: Dictionary = {}
 ## Погибшие фигуры — для воскрешения Некромантом (ADR-012).
@@ -119,6 +121,7 @@ func setup(board_: Board, dice_: Dice = null, player_count_: int = 2) -> void:
 	urn_active.clear()
 	barricades.clear()
 	cocoon.clear()
+	cocoon_used.clear()
 	shield.clear()
 	graveyard.clear()
 	summon_defs.clear()
@@ -1065,8 +1068,18 @@ func attack_barricade(attacker: Unit, coord: Vector2i) -> Dictionary:
 
 ## Поставить кокон на соседнюю незанятую клетку от своей фигуры (патч 7).
 func can_place_cocoon(player: int, coord: Vector2i) -> Dictionary:
+	if factions.get(player) != "infected":
+		return {"ok": false, "reason": "кокон доступен только Заражённым"}
+	if player != current_player:
+		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	if winner != 0:
+		return {"ok": false, "reason": "партия завершена"}
+	if not pending_attack.is_empty():
+		return {"ok": false, "reason": "сначала завершите атаку"}
 	if cocoon.has(player):
 		return {"ok": false, "reason": "кокон уже стоит"}
+	if cocoon_used.get(player, false):
+		return {"ok": false, "reason": "фишка кокона уже израсходована"}
 	if not board.has_cell(coord):
 		return {"ok": false, "reason": "клетка за пределами поля"}
 	if board.is_water(coord):
@@ -1090,6 +1103,7 @@ func place_cocoon(player: int, coord: Vector2i) -> Dictionary:
 	if not verdict["ok"]:
 		return verdict
 	cocoon[player] = coord
+	cocoon_used[player] = true
 	return {"ok": true, "reason": "кокон поставлен"}
 
 
