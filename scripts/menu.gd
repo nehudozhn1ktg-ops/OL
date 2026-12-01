@@ -111,7 +111,7 @@ func _start(faction_id: String) -> void:
 			start = i
 			break
 	GameConfig.factions.clear()
-	for i in FACTIONS.size():
+	for i in MatchSetup.FACTIONS.size():
 		GameConfig.factions[i + 1] = FACTIONS[(start + i) % FACTIONS.size()]["id"]
 	get_tree().change_scene_to_file.call_deferred("res://scenes/main.tscn")
 
