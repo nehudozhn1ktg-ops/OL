@@ -236,6 +236,12 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 				_send(p, {"type": "rejected", "reason": verdict["reason"]})
 				return
 			_broadcast(token, {"type": "state", "payload": _state(token)})
+		"use_urn_of_souls":
+			var result := game.use_urn_of_souls(int(p["player"]))
+			if result["ok"]:
+				_broadcast(token, {"type": "state", "payload": _state(token)})
+			else:
+				_send(p, {"type": "rejected", "reason": result["reason"]})
 		_:
 			_send(p, {"type": "rejected", "reason": "действие не поддерживается"})
 
@@ -401,6 +407,10 @@ func _cast_spell(p: Dictionary, token: String, game: Game, payload: Dictionary) 
 ## Компактное состояние матча для рассылки клиентам.
 func _state(token: String) -> Dictionary:
 	var game: Game = rooms[token]["game"]
+	var urns := {}
+	for player in game.factions:
+		if game.factions[player] == "undead":
+			urns[str(player)] = game.urn_state(player)
 	var units: Array = []
 	for u in game.units:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
@@ -419,6 +429,7 @@ func _state(token: String) -> Dictionary:
 		"winner": game.winner,
 		"scores": game.scores.duplicate(),
 		"nature_energy": nature_energy,
+		"urns": urns,
 		"units": units,
 	}
 	var defender := game.pending_defender()

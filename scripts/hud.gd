@@ -49,6 +49,7 @@ var _btn_armor: Button
 var _btn_skip_defense: Button
 var _btn_end: Button
 var _btn_nature: Button
+var _btn_urn: Button
 ## Подсказка ходит за курсором; на снимке её ставят в заданную точку.
 var _follow_mouse: bool = true
 
@@ -69,6 +70,7 @@ func _ready() -> void:
 	_build_tooltip()
 	_build_end_turn()
 	_build_nature_energy()
+	_build_urn()
 	_refresh_resource()
 
 
@@ -339,6 +341,29 @@ func _refresh_nature_energy() -> void:
 		_btn_nature.text = "Энергия природы · %d" % int(availability["remaining"])
 		_btn_nature.disabled = not availability["ok"]
 		_btn_nature.tooltip_text = str(availability["reason"]) if _btn_nature.disabled else "+1 активация в этот ход"
+
+
+func _build_urn() -> void:
+	_btn_urn = Button.new()
+	_btn_urn.add_theme_font_size_override("font_size", 16)
+	_btn_urn.tooltip_text = "Один раз за партию. Пополняет эссенцию до максимума. В конце хода вернётся запас с начала хода."
+	_btn_urn.anchor_left = 1.0
+	_btn_urn.anchor_right = 1.0
+	_btn_urn.offset_left = -344.0
+	_btn_urn.offset_right = -158.0
+	_btn_urn.offset_top = 12.0
+	_btn_urn.offset_bottom = 52.0
+	_btn_urn.pressed.connect(func(): grid.use_urn_of_souls())
+	_btn_urn.hide()
+	add_child(_btn_urn)
+
+
+func _refresh_urn() -> void:
+	var urn := grid.urn_state() if grid != null else {}
+	_btn_urn.visible = not urn.is_empty()
+	if _btn_urn.visible:
+		_btn_urn.disabled = not urn["available"]
+		_btn_urn.text = "%s · %d" % ["Урна потрачена" if urn["used"] else "Урна душ", urn["essence"]]
 
 
 func _panel_style(color: Color = Color(0.06, 0.07, 0.09, 0.88)) -> StyleBoxFlat:
@@ -672,6 +697,7 @@ func _process(_delta: float) -> void:
 		_refresh_defense_countdown()
 	_refresh_resource()
 	_refresh_nature_energy()
+	_refresh_urn()
 	if _tooltip.visible and _follow_mouse:
 		var mouse := get_global_mouse_position()
 		var view := get_viewport_rect().size
