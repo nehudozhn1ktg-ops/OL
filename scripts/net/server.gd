@@ -377,7 +377,25 @@ func _necromancy_state(game: Game, seat: int) -> Dictionary:
 	for unit in game.graveyard:
 		if unit.owner == seat and unit.kind != "king":
 			fallen.append({"id": str(unit.get_instance_id()), "name": unit.name_ru, "kind": unit.kind})
-	return {"essence": game.essence_of(seat), "summons": summons, "fallen": fallen}
+	var spells := {}
+	if game.current_player == seat and game.winner == 0:
+		for caster in game.units_of(seat):
+			if caster.abilities.has("cast_spell") and game.can_act(caster)["ok"]:
+				spells[str(caster.coord)] = _network_spells(game, caster)
+	return {"essence": game.essence_of(seat), "summons": summons, "fallen": fallen, "spells": spells}
+
+
+func _network_spells(game: Game, caster: Unit) -> Array[Dictionary]:
+	var spells := game.necromancer_spells(caster)
+	for spell in spells:
+		if spell.has("unit"):
+			spell["fallen_id"] = str(spell["unit"].get_instance_id())
+			spell.erase("unit")
+		var targets: Array = []
+		for coord in spell["targets"]:
+			targets.append([coord.x, coord.y])
+		spell["targets"] = targets
+	return spells
 
 
 ## Непредсказуемый invite token: 16 байт из CSPRNG → 32 hex-символа.

@@ -74,6 +74,12 @@ func bind(grid_: HexGrid) -> void:
 	grid.action_changed.connect(_on_action_changed)
 	grid.tile_hovered_changed.connect(_on_tile_hovered_changed)
 	grid.defense_requested.connect(_on_defense_requested)
+	if grid.client != null:
+		grid.network_selection_changed.connect(_refresh_network_spell_button)
+		grid.network_spell_menu_requested.connect(_show_spell_menu)
+		_btn_move.hide()
+		_btn_attack.hide()
+		_btn_action.tooltip_text = "Заклинания Некроманта"
 
 
 # --- Построение --------------------------------------------------------------
@@ -407,13 +413,27 @@ func _refresh_plaque(unit: Unit) -> void:
 
 
 func _position_plaque(unit: Unit) -> void:
-	var pos := grid.figure_screen_pos(unit)
+	_position_plaque_at(grid.figure_screen_pos(unit))
+
+
+func _position_plaque_at(pos: Vector2) -> void:
 	var view := get_viewport_rect().size
 	var size := _actions.size
 	var target := pos + Vector2(grid.hex_size + 12.0, -size.y * 0.5)
 	target.x = clampf(target.x, 8.0, maxf(8.0, view.x - size.x - 8.0))
 	target.y = clampf(target.y, 8.0, maxf(8.0, view.y - size.y - 8.0))
 	_actions.position = target
+
+
+func _refresh_network_spell_button() -> void:
+	_actions.visible = grid.can_open_network_spells()
+	if not _actions.visible:
+		_spell_menu.hide()
+		return
+	_btn_action.show()
+	_btn_action.disabled = grid.is_spell_activation_pending()
+	_actions.reset_size()
+	_position_plaque_at(grid.network_spell_button_position())
 
 
 ## Панели биомассы всплывают под плашкой кнопок.
@@ -513,6 +533,10 @@ func _tile_lines(coord: Vector2i) -> Array[String]:
 
 func _choose(mode: String) -> void:
 	if grid == null:
+		return
+	if grid.client != null:
+		if mode == "action":
+			grid.request_network_spell_menu()
 		return
 	if mode == "action" and selected != null:
 		if selected.abilities.has("cast_spell"):

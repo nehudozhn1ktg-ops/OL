@@ -9,6 +9,10 @@ var clients: Array[GameClient] = []
 
 
 func _init() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
 	_check("сервер слушает", server.listen(PORT) == OK)
 	for i in 4:
 		var client := GameClient.new()
@@ -52,6 +56,14 @@ func _test_spells(game: Game) -> void:
 	var summon := {"spell": "summon", "from": from, "target": _coords(empty), "unit_id": "miner"}
 	game.essence[2] = 4
 	var undead := clients[1]
+	GameConfig.online = true
+	GameConfig.client = undead
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	var hud: Hud = scene.get_node("UI/Hud")
+	grid._click(caster.coord)
+	_check("в чужой ход кнопки заклинаний нет", not hud._btn_action.is_visible_in_tree())
 	undead.intent("cast_spell", summon)
 	_pump()
 	_check("чужой ход отклонён", _rejection(undead).contains("другого"))
@@ -68,8 +80,6 @@ func _test_spells(game: Game) -> void:
 	undead.intent("cast_spell", summon)
 	_pump()
 	_check("неактивированный Некромант не колдует", _rejection(undead).contains("активирована"))
-	undead.intent("activate", {"from": from})
-	_pump()
 	var malformed := summon.duplicate()
 	malformed["target"] = ["not a coordinate", {}]
 	undead.intent("cast_spell", malformed)
@@ -77,7 +87,7 @@ func _test_spells(game: Game) -> void:
 	_check("сервер отклоняет неверные координаты", _rejection(undead).contains("координаты"))
 	_check("отказы не потратили действие или эссенцию", not caster.acted and game.essence_of(2) == 4)
 
-	undead.intent("cast_spell", summon)
+	_pick_spell(grid, hud, caster.coord, empty, "Призыв: Шахтёр")
 	_pump()
 	_check("сервер призвал шахтёра и списал 2 эссенции", game.unit_at(empty) != null and game.essence_of(2) == 2)
 	for i in 4:
@@ -100,9 +110,7 @@ func _test_spells(game: Game) -> void:
 	var victim_coord := victim.coord
 	_next_turn_for_undead()
 	game.essence[2] = 4
-	undead.intent("activate", {"from": from})
-	_pump()
-	undead.intent("cast_spell", {"spell": "slay", "from": from, "target": _coords(victim_coord)})
+	_pick_spell(grid, hud, caster.coord, victim_coord, "Уничтожить фигуру")
 	_pump()
 	_check("сетевая команда уничтожения", not game.units.has(victim)
 		and game.essence_of(2) == 0 and game.scores[2] >= 1)
@@ -135,12 +143,37 @@ func _test_spells(game: Game) -> void:
 	_pump()
 	_check("нельзя воскресить чужую фигуру по её идентификатору",
 		_rejection(undead).contains("погибшей фигуры") and game.essence_of(2) == 4)
-	undead.intent("cast_spell", resurrect)
+	_pick_spell(grid, hud, caster.coord, empty, "Воскрешение: Павший страж")
 	_pump()
 	_check("сетевая команда воскрешает выбранную фигуру раненой",
 		game.unit_at(empty) == fallen and fallen.wounded and game.essence_of(2) == 2)
 	_check("все клиенты получили воскрешённую фигуру", clients.all(func(client: GameClient):
 		return _has_unit(client.state, empty, fallen.name_ru)))
+	scene.queue_free()
+	GameConfig.online = false
+	GameConfig.client = null
+
+
+func _pick_spell(grid: HexGrid, hud: Hud, caster: Vector2i, target: Vector2i, label: String) -> void:
+	grid._click(caster)
+	_check("кнопка сетевого действия видна", hud._btn_action.is_visible_in_tree())
+	hud._btn_action.pressed.emit()
+	_pump()
+	var menu := hud.get_node("SpellMenu") as PopupMenu
+	_check("открылось сетевое меню", menu.visible)
+	if not menu.visible:
+		return
+	for i in menu.item_count:
+		if menu.get_item_text(i).begins_with(label) and not menu.is_item_disabled(i):
+			menu.id_pressed.emit(menu.get_item_id(i))
+			menu.hide()
+			_check("цель подсвечена: %s" % label, grid.legal_cells.has(target))
+			grid._click(caster)
+			_check("ошибочный клик сохраняет выбор заклинания", grid.legal_cells.has(target))
+			grid._click(target)
+			return
+	_check("в меню есть доступное заклинание: %s" % label, false)
+	menu.hide()
 
 
 func _next_turn_for_undead() -> void:

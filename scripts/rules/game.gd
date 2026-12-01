@@ -1309,6 +1309,44 @@ func slay(caster: Unit, target: Unit) -> Dictionary:
 	return {"ok": true, "reason": "заклинание уничтожило %s" % name_ru}
 
 
+func necromancer_spells(caster: Unit) -> Array[Dictionary]:
+	var spells: Array[Dictionary] = []
+	var summons: Dictionary = summon_defs.get(caster.owner, {})
+	for id in summons:
+		var definition: Dictionary = summons[id]
+		spells.append({"type": "summon", "unit_id": id,
+			"label": "Призыв: %s" % definition["name"], "cost": spell_cost(str(definition["kind"]))})
+	for unit in graveyard:
+		if unit.owner == caster.owner and unit.kind != "king":
+			var figure_name := unit.name_ru if not unit.name_ru.is_empty() else "фигура"
+			spells.append({"type": "resurrect", "unit": unit,
+				"label": "Воскрешение: %s" % figure_name, "cost": spell_cost(unit.kind)})
+	spells.append({"type": "slay", "label": "Уничтожить фигуру", "cost": ESSENCE_SLAY})
+	for spell in spells:
+		spell["targets"] = necromancer_targets(caster, spell)
+		spell["available"] = not spell["targets"].is_empty()
+	return spells
+
+
+func necromancer_targets(caster: Unit, spell: Dictionary) -> Array[Vector2i]:
+	var targets: Array[Vector2i] = []
+	if spell["type"] == "slay":
+		for target in units:
+			if can_slay(caster, target)["ok"]:
+				targets.append(target.coord)
+		return targets
+
+	for coord in board.neighbors(caster.coord):
+		var verdict: Dictionary
+		if spell["type"] == "summon":
+			verdict = can_summon(caster, spell["unit_id"], coord)
+		else:
+			verdict = can_resurrect(caster, spell["unit"], coord)
+		if verdict["ok"]:
+			targets.append(coord)
+	return targets
+
+
 func attackable_targets(unit: Unit, extra_range: int = 0) -> Array[Unit]:
 	var result: Array[Unit] = []
 	if unit.owner != current_player or unit.attacked or unit.acted or not unit.activated:

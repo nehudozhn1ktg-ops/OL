@@ -10,6 +10,8 @@ signal action_changed(mode: String)
 signal tile_hovered_changed(coord: Vector2i, has_hover: bool)
 ## Объявлена атака, и защитник может ответить биомассой (+1 броня) — пауза.
 signal defense_requested(unit: Unit)
+signal network_selection_changed()
+signal network_spell_menu_requested()
 
 const SQRT3 := 1.7320508075688772
 const MAP_PATH := "res://assets/maps/data/1x1x1.json"
@@ -67,6 +69,7 @@ var pending_defense: bool = false
 ## Сетевой режим (NET-001): клиент и выбранная клетка (без локального Unit).
 var client: GameClient = null
 var _net_selected: Vector2i = NO_NETWORK_SELECTION
+var _spell_activation_pending := false
 
 
 func _ready() -> void:
@@ -356,6 +359,11 @@ func choose_action(mode: String) -> void:
 
 
 func necromancer_spells() -> Array[Dictionary]:
+	if client != null:
+		var spells: Array[Dictionary] = []
+		var options: Dictionary = client.state.get("necromancy", {}).get("spells", {})
+		spells.assign(options.get(str(_net_selected), []))
+		return spells
 	if pending_defense:
 		status.emit("Сначала завершите атаку")
 		return []
@@ -367,26 +375,20 @@ func necromancer_spells() -> Array[Dictionary]:
 		status.emit(verdict["reason"])
 		return []
 
-	var spells: Array[Dictionary] = []
-	var summons: Dictionary = game.summon_defs.get(selected_unit.owner, {})
-	for id in summons:
-		var def: Dictionary = summons[id]
-		spells.append({"type": "summon", "unit_id": id,
-			"label": "Призыв: %s" % def["name"], "cost": game.spell_cost(str(def["kind"]))})
-	for unit in game.graveyard:
-		if unit.owner == selected_unit.owner and unit.kind != "king":
-			spells.append({"type": "resurrect", "unit": unit,
-				"label": "Воскрешение: %s" % _unit_name(unit), "cost": game.spell_cost(unit.kind)})
-	spells.append({"type": "slay", "label": "Уничтожить фигуру", "cost": Game.ESSENCE_SLAY})
-	for spell in spells:
-		spell["available"] = not _spell_targets(spell).is_empty()
-	return spells
+	return game.necromancer_spells(selected_unit)
 
 
 func choose_spell(spell: Dictionary) -> void:
-	if selected_unit == null or pending_defense:
-		return
-	var targets := _spell_targets(spell)
+	var targets: Array[Vector2i] = []
+	if client != null:
+		if not can_open_network_spells():
+			return
+		for coord in spell["targets"]:
+			targets.append(Vector2i(int(coord[0]), int(coord[1])))
+	else:
+		if selected_unit == null or pending_defense:
+			return
+		targets = game.necromancer_targets(selected_unit, spell)
 	if targets.is_empty():
 		status.emit("Для этого заклинания сейчас нет доступной цели")
 		return
@@ -394,28 +396,10 @@ func choose_spell(spell: Dictionary) -> void:
 	action_mode = "spell"
 	legal_cells = targets
 	attack_targets.clear()
-	action_changed.emit(action_mode)
+	if client == null:
+		action_changed.emit(action_mode)
 	status.emit("%s. Выберите подсвеченную клетку" % spell["label"])
 	queue_redraw()
-
-
-func _spell_targets(spell: Dictionary) -> Array[Vector2i]:
-	var targets: Array[Vector2i] = []
-	if spell["type"] == "slay":
-		for target in game.units:
-			if game.can_slay(selected_unit, target)["ok"]:
-				targets.append(target.coord)
-		return targets
-
-	for coord in board.neighbors(selected_unit.coord):
-		var verdict: Dictionary
-		if spell["type"] == "summon":
-			verdict = game.can_summon(selected_unit, spell["unit_id"], coord)
-		else:
-			verdict = game.can_resurrect(selected_unit, spell["unit"], coord)
-		if verdict["ok"]:
-			targets.append(coord)
-	return targets
 
 
 func _cast_spell(coord: Vector2i) -> void:
@@ -502,10 +486,19 @@ func _network_click(coord: Vector2i) -> void:
 	if int(client.state.get("current_player", 0)) != client.seat:
 		status.emit("Сейчас ход другого игрока.")
 		return
+	if _spell_activation_pending:
+		return
+	if action_mode == "spell":
+		_cast_network_spell(coord)
+		return
 	var clicked := _network_unit_at(coord)
 	if int(clicked.get("owner", 0)) == client.seat:
 		_net_selected = coord
-		status.emit("Выбрана фигура. Пустая клетка — движение, фигура соперника — атака.")
+		network_selection_changed.emit()
+		if can_open_network_spells():
+			status.emit("Выбран Некромант. Нажмите «Действие», чтобы выбрать заклинание.")
+		else:
+			status.emit("Выбрана фигура. Пустая клетка — движение, фигура соперника — атака.")
 		queue_redraw()
 		return
 	if board.has_cell(_net_selected):
@@ -516,8 +509,7 @@ func _network_click(coord: Vector2i) -> void:
 		else:
 			client.intent("attack", {"from": from, "target": [coord.x, coord.y], "activate": true})
 			status.emit("Атака отправлена серверу.")
-		_net_selected = NO_NETWORK_SELECTION
-		queue_redraw()
+		_clear_selection()
 		return
 	status.emit("Клетка (%d, %d) · %s" % [coord.x, coord.y, terrain_name(board.terrain_at(coord))])
 
@@ -529,23 +521,72 @@ func _network_unit_at(coord: Vector2i) -> Dictionary:
 	return {}
 
 
+func can_open_network_spells() -> bool:
+	var unit := _network_unit_at(_net_selected)
+	return (int(client.state.get("current_player", 0)) == client.seat
+		and int(client.state.get("winner", 0)) == 0
+		and int(unit.get("owner", 0)) == client.seat and bool(unit.get("can_cast_spell", false))
+		and not bool(unit.get("attacked", false)) and not bool(unit.get("acted", false)))
+
+
+func request_network_spell_menu() -> void:
+	if not can_open_network_spells() or _spell_activation_pending:
+		return
+	if _network_unit_at(_net_selected).get("activated", false):
+		network_spell_menu_requested.emit()
+	else:
+		_spell_activation_pending = true
+		network_selection_changed.emit()
+		client.intent("activate", {"from": [_net_selected.x, _net_selected.y]})
+
+
+func network_spell_button_position() -> Vector2:
+	return to_global(hex_to_pixel(_net_selected))
+
+
+func is_spell_activation_pending() -> bool:
+	return _spell_activation_pending
+
+
+func _cast_network_spell(coord: Vector2i) -> void:
+	if not legal_cells.has(coord):
+		status.emit("Выберите подсвеченную цель заклинания.")
+		return
+	var fields := {"spell": selected_spell["type"],
+		"from": [_net_selected.x, _net_selected.y], "target": [coord.x, coord.y]}
+	for key in ["unit_id", "fallen_id"]:
+		if selected_spell.has(key):
+			fields[key] = selected_spell[key]
+	client.intent("cast_spell", fields)
+	_clear_selection()
+
+
 func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.has("damage") and result.has("defense"):
+			if result.get("kind") == "spell":
+				status.emit(str(result.get("reason", "")))
+			elif result.has("damage") and result.has("defense"):
 				var reason := str(result.get("reason", ""))
 				if reason.is_empty():
 					reason = "Цель защитилась."
 				status.emit("Атака: урон %d против защиты %d. %s" % [
 					int(result["damage"]), int(result["defense"]), reason])
 		"rejected":
+			if _spell_activation_pending:
+				_spell_activation_pending = false
+				network_selection_changed.emit()
 			status.emit(str(message.get("reason", "Сервер отклонил действие.")))
 		"state":
 			if _net_selected != NO_NETWORK_SELECTION and (int(client.state.get("current_player", 0)) != client.seat
 					or int(client.state.get("winner", 0)) > 0
 					or int(_network_unit_at(_net_selected).get("owner", 0)) != client.seat):
-				_net_selected = NO_NETWORK_SELECTION
+				_clear_selection()
+			elif _spell_activation_pending and _network_unit_at(_net_selected).get("activated", false):
+				_spell_activation_pending = false
+				network_selection_changed.emit()
+				network_spell_menu_requested.emit()
 
 
 func _click(coord: Vector2i) -> void:
@@ -624,6 +665,7 @@ func _click(coord: Vector2i) -> void:
 
 func _clear_selection() -> void:
 	_net_selected = NO_NETWORK_SELECTION
+	_spell_activation_pending = false
 	selected_unit = null
 	action_mode = ""
 	selected_spell.clear()
@@ -634,6 +676,8 @@ func _clear_selection() -> void:
 	attack_targets.clear()
 	queue_redraw()
 	unit_selected_changed.emit(null)
+	if client != null:
+		network_selection_changed.emit()
 
 
 ## Подпись о реакции укрепления после перехода (ADR-002).
@@ -726,7 +770,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func end_turn() -> void:
 	if client != null:
 		client.intent("end_turn")
-		_net_selected = NO_NETWORK_SELECTION
+		_clear_selection()
 		status.emit("Ход передан (ждём сервер).")
 		queue_redraw()
 		return
