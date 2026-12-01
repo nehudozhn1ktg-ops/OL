@@ -125,10 +125,37 @@ func _test_defense(token: String, game: Game) -> void:
 	_check("без биомассы атака сразу разрешается",
 		not clients[0].state.has("pending_defense") and clients[0].events.size() == event_count + 1)
 	_check("активация атакующего сохранилась", attacker.activated)
+	_test_vergil_counterattack(game, attacker)
 	_test_timeout(token, game, defender, attack)
 	scene.queue_free()
 	GameConfig.online = false
 	GameConfig.client = null
+
+
+func _test_vergil_counterattack(game: Game, attacker: Unit) -> void:
+	_next_active_turn()
+	var coord := Vector2i(-1, 0)
+	game.board.set_terrain(coord, Board.TERRAIN_GRASS)
+	var elves := FactionData.load_file("res://data/factions/elves.json")
+	var vergil: Unit
+	for definition in FactionData.unit_defs(elves):
+		if definition["id"] == "vergil":
+			vergil = game.add_unit_from_data(4, coord, definition)
+			break
+	if vergil == null:
+		_check("Вергилий доступен в сетевом бою", false)
+		return
+	var event_count := clients[0].events.size()
+	game.dice.force([1, 4, 4, 1], ["white"])
+	clients[1].intent("attack", {"from": [attacker.coord.x, attacker.coord.y],
+		"target": [coord.x, coord.y], "activate": true})
+	_pump()
+	_check("сетевой бой выполнил ответный удар Вергилия", attacker.wounded and not vergil.wounded)
+	_check("четыре клиента получили контратаку без паузы биомассы", clients.all(func(client: GameClient):
+		return (client.events.size() == event_count + 1 and client.events.back().has("counterattack")
+			and not client.state.has("pending_defense"))))
+	attacker.wounded = false
+	game.units.erase(vergil)
 
 
 func _test_timeout(token: String, game: Game, defender: Unit, attack: Dictionary) -> void:
@@ -140,6 +167,11 @@ func _test_timeout(token: String, game: Game, defender: Unit, attack: Dictionary
 	clients[1].intent("attack", attack)
 	_pump()
 	var id := int(clients[0].state.get("pending_defense", {}).get("id", -1))
+	var essence_before := game.essence_of(2)
+	clients[1].intent("use_urn_of_souls")
+	_pump()
+	_check("во время ожидания нельзя потратить урну",
+		_rejected(1).contains("ответа") and not game.urn_used.get(2, false) and game.essence_of(2) == essence_before)
 	# Сдвигаем дедлайн уже объявленной атаки, чтобы тест не ждал 30 секунд.
 	server.rooms[token]["defense_deadline_ms"] = Time.get_ticks_msec()
 	clients[0].intent("defend_attack", {"defense_id": id, "boost": true})
@@ -149,6 +181,9 @@ func _test_timeout(token: String, game: Game, defender: Unit, attack: Dictionary
 		clients[0].events.size() == event_count + 1 and _rejected(0).contains("нет атаки"))
 	_check("четыре клиента получили признак истечения времени", clients.all(func(client: GameClient):
 		return bool(client.events.back().get("defense_timed_out", false)) and not client.state.has("pending_defense")))
+	clients[1].intent("use_urn_of_souls")
+	_pump()
+	_check("после броска урна снова доступна", game.urn_used.get(2, false) and game.essence_of(2) == Game.ESSENCE_MAX)
 
 	_next_active_turn()
 	game.dice.force([1, 4])
