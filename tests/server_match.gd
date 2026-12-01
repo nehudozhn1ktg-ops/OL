@@ -110,6 +110,23 @@ func _test_match() -> void:
 	_check("после 4 ходов снова игрок 1", int(state_last.get("payload", {}).get("current_player", -1)) == 1)
 	_check("раунд 2", int(state_last.get("payload", {}).get("turn_number", -1)) == 2)
 
+	clients[0].send({"type": "intent", "payload": {"action": "use_urn_of_souls"}})
+	_pump(server, clients, 120)
+	_check("сервер отклоняет применение урны людьми или заражёнными",
+		str(clients[0].last("rejected").get("reason", "")).contains("нежит"))
+	clients[0].send({"type": "intent", "payload": {"action": "end_turn"}})
+	_pump(server, clients, 120)
+	clients[1].send({"type": "intent", "payload": {"action": "use_urn_of_souls"}})
+	_pump(server, clients, 120)
+	for i in 4:
+		var urn: Dictionary = clients[i].last("state").get("payload", {}).get("urns", {}).get("2", {})
+		_check("клиент %d: урна потрачена, эссенция 4" % (i + 1),
+			int(urn.get("essence", -1)) == 4 and not urn.get("available", true))
+	clients[1].send({"type": "intent", "payload": {"action": "end_turn"}})
+	_pump(server, clients, 120)
+	var urn: Dictionary = clients[1].last("state").get("payload", {}).get("urns", {}).get("2", {})
+	_check("сервер вернул стартовую эссенцию", int(urn.get("essence", -1)) == 1)
+
 	server.stop()
 	for c in clients:
 		c.ws.close()
