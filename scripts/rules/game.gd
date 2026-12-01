@@ -81,7 +81,7 @@ var extra_activations: Dictionary = {}
 ## Урна душ нежити: одноразовая фишка — до конца хода эссенция на максимуме.
 var urn_used: Dictionary = {}
 var urn_active: Dictionary = {}
-var essence_before_urn: Dictionary = {}
+var essence_at_turn_start: int = 0
 ## Баррикады людей: player -> остаток фишек (0–4).
 var barricades: Dictionary = {}
 ## Кокон заражённых: player -> клетка кокона (возрождение первой погибшей).
@@ -117,7 +117,6 @@ func setup(board_: Board, dice_: Dice = null, player_count_: int = 2) -> void:
 	extra_activations.clear()
 	urn_used.clear()
 	urn_active.clear()
-	essence_before_urn.clear()
 	barricades.clear()
 	cocoon.clear()
 	shield.clear()
@@ -867,6 +866,8 @@ func can_empower_attack(player: int, damage_up: bool, range_up: bool) -> bool:
 ## Стартовая эссенция нежити: 1 шт. (фракционный лист).
 func start_essence(player: int) -> void:
 	essence[player] = ESSENCE_START
+	if player == current_player:
+		essence_at_turn_start = ESSENCE_START
 
 
 func essence_of(player: int) -> int:
@@ -920,13 +921,30 @@ func use_nature_energy(player: int) -> Dictionary:
 
 ## Одноразовая фишка: до конца хода эссенция — максимум, в конце хода
 ## возвращается к значению начала хода (патч 7).
-func use_urn_of_souls(player: int) -> Dictionary:
+func can_use_urn_of_souls(player: int) -> Dictionary:
+	if factions.get(player) != "undead":
+		return {"ok": false, "reason": "урна душ доступна только нежити"}
+	if player != current_player:
+		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	if winner != 0:
+		return {"ok": false, "reason": "партия завершена"}
+	if not pending_attack.is_empty():
+		return {"ok": false, "reason": "сначала завершите атаку"}
 	if bool(urn_used.get(player, false)):
 		return {"ok": false, "reason": "урна душ уже использована"}
-	if bool(urn_active.get(player, false)):
-		return {"ok": false, "reason": "урна уже активна в этот ход"}
+	return {"ok": true, "reason": ""}
+
+
+func urn_state(player: int) -> Dictionary:
+	return {"essence": essence_of(player), "available": can_use_urn_of_souls(player)["ok"],
+		"used": bool(urn_used.get(player, false))}
+
+
+func use_urn_of_souls(player: int) -> Dictionary:
+	var verdict := can_use_urn_of_souls(player)
+	if not verdict["ok"]:
+		return verdict
 	urn_used[player] = true
-	essence_before_urn[player] = essence_of(player)
 	essence[player] = ESSENCE_MAX
 	urn_active[player] = true
 	return {"ok": true, "reason": "до конца хода эссенция — максимум"}
@@ -1469,12 +1487,13 @@ func begin_turn() -> void:
 	for unit in units:
 		unit.reset_turn_state()
 	extra_activations[current_player] = 0
+	essence_at_turn_start = essence_of(current_player)
 	points_collected_last = collect_points(current_player)
 
 
 func end_turn() -> void:
 	if bool(urn_active.get(current_player, false)):
-		essence[current_player] = int(essence_before_urn.get(current_player, 0))
+		essence[current_player] = essence_at_turn_start
 		urn_active[current_player] = false
 	pending_attack.clear()
 	current_player = (current_player % player_count) + 1

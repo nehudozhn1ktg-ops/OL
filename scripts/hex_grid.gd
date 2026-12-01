@@ -600,6 +600,22 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 ## Передать ход: пробел или кнопка «Конец хода» в HUD (на мобильных пробела нет).
+func urn_state() -> Dictionary:
+	if client != null:
+		return client.state.get("urns", {}).get(str(client.seat), {})
+	if game != null and game.factions.get(game.current_player) == "undead":
+		return game.urn_state(game.current_player)
+	return {}
+
+
+func use_urn_of_souls() -> void:
+	if client != null:
+		client.intent("use_urn_of_souls")
+	elif game != null:
+		var result := game.use_urn_of_souls(game.current_player)
+		status.emit(result["reason"])
+
+
 func end_turn() -> void:
 	if client != null:
 		client.intent("end_turn")
