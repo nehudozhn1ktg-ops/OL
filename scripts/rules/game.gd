@@ -1197,7 +1197,7 @@ func register_fusions(player: int, defs: Dictionary) -> void:
 
 ## Цена призыва/воскрешения по классу: пешка 2, командир 3. Король — нельзя
 ## (проверяется раньше).
-func _spell_cost(kind: String) -> int:
+func spell_cost(kind: String) -> int:
 	return ESSENCE_SUMMON_PAWN if kind == "pawn" else ESSENCE_SUMMON_COMMANDER
 
 
@@ -1226,7 +1226,7 @@ func can_summon(caster: Unit, unit_id: String, at: Vector2i) -> Dictionary:
 	var kind := str(defs[unit_id].get("kind", "pawn"))
 	if kind == "king":
 		return {"ok": false, "reason": "короля призвать нельзя"}
-	var cost := _spell_cost(kind)
+	var cost := spell_cost(kind)
 	if essence_of(caster.owner) < cost:
 		return {"ok": false, "reason": "не хватает эссенции: нужно %d, есть %d" % [cost, essence_of(caster.owner)]}
 	return _valid_spawn_cell(caster, at)
@@ -1237,7 +1237,7 @@ func summon(caster: Unit, unit_id: String, at: Vector2i) -> Dictionary:
 	if not verdict["ok"]:
 		return verdict
 	var def: Dictionary = summon_defs[caster.owner][unit_id]
-	var cost := _spell_cost(str(def.get("kind", "pawn")))
+	var cost := spell_cost(str(def.get("kind", "pawn")))
 	spend_essence(caster.owner, cost)
 	var unit := add_unit_from_data(caster.owner, at, def)
 	unit.no_wound = true
@@ -1257,7 +1257,7 @@ func can_resurrect(caster: Unit, target: Unit, at: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "воскрешать можно только свою фигуру"}
 	if target.kind == "king":
 		return {"ok": false, "reason": "короля воскресить нельзя"}
-	var cost := _spell_cost(target.kind)
+	var cost := spell_cost(target.kind)
 	if essence_of(caster.owner) < cost:
 		return {"ok": false, "reason": "не хватает эссенции: нужно %d, есть %d" % [cost, essence_of(caster.owner)]}
 	return _valid_spawn_cell(caster, at)
@@ -1267,7 +1267,7 @@ func resurrect(caster: Unit, target: Unit, at: Vector2i) -> Dictionary:
 	var verdict := can_resurrect(caster, target, at)
 	if not verdict["ok"]:
 		return verdict
-	var cost := _spell_cost(target.kind)
+	var cost := spell_cost(target.kind)
 	spend_essence(caster.owner, cost)
 	graveyard.erase(target)
 	target.coord = at

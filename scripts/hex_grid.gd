@@ -54,6 +54,7 @@ var legal_cells: Array[Vector2i] = []
 var attack_targets: Array[Unit] = []
 ## Что выбрано в панели действий: "", "move", "attack", "action".
 var action_mode: String = ""
+var selected_spell: Dictionary = {}
 ## Усиление атаки биомассой: {"damage": bool, "range": bool}.
 var attack_boost: Dictionary = {"damage": false, "range": false}
 ## Усиление передвижения биомассой: 0..2 клетки.
@@ -313,6 +314,7 @@ func _draw_outline(coord: Vector2i, color: Color, width: float) -> void:
 func select_unit(unit: Unit) -> void:
 	selected_unit = unit
 	action_mode = ""
+	selected_spell.clear()
 	attack_boost = {"damage": false, "range": false}
 	move_boost = 0
 	legal_cells = []
@@ -327,6 +329,7 @@ func select_unit(unit: Unit) -> void:
 func choose_action(mode: String) -> void:
 	if selected_unit == null:
 		return
+	selected_spell.clear()
 	match mode:
 		"move":
 			action_mode = "move"
@@ -348,6 +351,83 @@ func choose_action(mode: String) -> void:
 			attack_targets = []
 	action_changed.emit(action_mode)
 	queue_redraw()
+
+
+func necromancer_spells() -> Array[Dictionary]:
+	if pending_defense:
+		status.emit("Сначала завершите атаку")
+		return []
+	if not selected_unit.activated and not game.activate(selected_unit):
+		status.emit(game.can_activate(selected_unit)["reason"])
+		return []
+	var verdict := game.can_act(selected_unit)
+	if not verdict["ok"]:
+		status.emit(verdict["reason"])
+		return []
+
+	var spells: Array[Dictionary] = []
+	var summons: Dictionary = game.summon_defs.get(selected_unit.owner, {})
+	for id in summons:
+		var def: Dictionary = summons[id]
+		spells.append({"type": "summon", "unit_id": id,
+			"label": "Призыв: %s" % def["name"], "cost": game.spell_cost(str(def["kind"]))})
+	for unit in game.graveyard:
+		if unit.owner == selected_unit.owner and unit.kind != "king":
+			spells.append({"type": "resurrect", "unit": unit,
+				"label": "Воскрешение: %s" % _unit_name(unit), "cost": game.spell_cost(unit.kind)})
+	spells.append({"type": "slay", "label": "Уничтожить фигуру", "cost": Game.ESSENCE_SLAY})
+	for spell in spells:
+		spell["available"] = not _spell_targets(spell).is_empty()
+	return spells
+
+
+func choose_spell(spell: Dictionary) -> void:
+	if selected_unit == null or pending_defense:
+		return
+	var targets := _spell_targets(spell)
+	if targets.is_empty():
+		status.emit("Для этого заклинания сейчас нет доступной цели")
+		return
+	selected_spell = spell.duplicate()
+	action_mode = "spell"
+	legal_cells = targets
+	attack_targets.clear()
+	action_changed.emit(action_mode)
+	status.emit("%s. Выберите подсвеченную клетку" % spell["label"])
+	queue_redraw()
+
+
+func _spell_targets(spell: Dictionary) -> Array[Vector2i]:
+	var targets: Array[Vector2i] = []
+	if spell["type"] == "slay":
+		for target in game.units:
+			if game.can_slay(selected_unit, target)["ok"]:
+				targets.append(target.coord)
+		return targets
+
+	for coord in board.neighbors(selected_unit.coord):
+		var verdict: Dictionary
+		if spell["type"] == "summon":
+			verdict = game.can_summon(selected_unit, spell["unit_id"], coord)
+		else:
+			verdict = game.can_resurrect(selected_unit, spell["unit"], coord)
+		if verdict["ok"]:
+			targets.append(coord)
+	return targets
+
+
+func _cast_spell(coord: Vector2i) -> void:
+	var result: Dictionary
+	match selected_spell["type"]:
+		"summon":
+			result = game.summon(selected_unit, selected_spell["unit_id"], coord)
+		"resurrect":
+			result = game.resurrect(selected_unit, selected_spell["unit"], coord)
+		"slay":
+			result = game.slay(selected_unit, game.unit_at(coord))
+	if result["ok"]:
+		_clear_selection()
+	status.emit(result["reason"])
 
 
 func _unit_name(unit: Unit) -> String:
@@ -436,6 +516,9 @@ func _click(coord: Vector2i) -> void:
 	if client != null:
 		_network_click(coord)
 		return
+	if action_mode == "spell":
+		_cast_spell(coord)
+		return
 
 	var clicked := game.unit_at(coord)
 	if clicked != null and clicked.owner == game.current_player:
@@ -504,6 +587,7 @@ func _click(coord: Vector2i) -> void:
 func _clear_selection() -> void:
 	selected_unit = null
 	action_mode = ""
+	selected_spell.clear()
 	attack_boost = {"damage": false, "range": false}
 	move_boost = 0
 	pending_defense = false

@@ -30,6 +30,7 @@ var _actions: PanelContainer
 var _btn_move: TextureButton
 var _btn_attack: TextureButton
 var _btn_action: TextureButton
+var _spell_menu: PopupMenu
 var _stats: PanelContainer
 var _lbl_damage: Label
 var _lbl_damage_src: Label
@@ -52,6 +53,11 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_actions()
+	_spell_menu = PopupMenu.new()
+	_spell_menu.name = "SpellMenu"
+	_spell_menu.id_pressed.connect(func(id: int): grid.choose_spell(
+		_spell_menu.get_item_metadata(_spell_menu.get_item_index(id))))
+	add_child(_spell_menu)
 	_build_stats()
 	_build_boost()
 	_build_move_boost()
@@ -509,9 +515,26 @@ func _choose(mode: String) -> void:
 	if grid == null:
 		return
 	if mode == "action" and selected != null:
-		grid.status.emit(selected.ability_text)
+		if selected.abilities.has("cast_spell"):
+			_show_spell_menu()
+		else:
+			grid.status.emit(selected.ability_text)
 		return
 	grid.choose_action(mode)
+
+
+func _show_spell_menu() -> void:
+	var spells := grid.necromancer_spells()
+	if spells.is_empty():
+		return
+	_spell_menu.clear()
+	for spell in spells:
+		var index := _spell_menu.item_count
+		_spell_menu.add_item("%s (%d эсс.)" % [spell["label"], spell["cost"]])
+		_spell_menu.set_item_metadata(index, spell)
+		_spell_menu.set_item_disabled(index, not spell["available"])
+	var position_below := _actions.get_screen_position() + Vector2(0.0, _actions.size.y + 4.0)
+	_spell_menu.popup(Rect2i(Vector2i(position_below), Vector2i(280, 0)))
 
 
 func _refresh_resource() -> void:
