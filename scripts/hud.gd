@@ -30,6 +30,7 @@ var _actions: PanelContainer
 var _btn_move: TextureButton
 var _btn_attack: TextureButton
 var _btn_action: TextureButton
+var _spell_menu: PopupMenu
 var _stats: PanelContainer
 var _lbl_damage: Label
 var _lbl_damage_src: Label
@@ -52,6 +53,11 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_actions()
+	_spell_menu = PopupMenu.new()
+	_spell_menu.name = "SpellMenu"
+	_spell_menu.id_pressed.connect(func(id: int): grid.choose_spell(
+		_spell_menu.get_item_metadata(_spell_menu.get_item_index(id))))
+	add_child(_spell_menu)
 	_build_stats()
 	_build_boost()
 	_build_move_boost()
@@ -68,6 +74,12 @@ func bind(grid_: HexGrid) -> void:
 	grid.action_changed.connect(_on_action_changed)
 	grid.tile_hovered_changed.connect(_on_tile_hovered_changed)
 	grid.defense_requested.connect(_on_defense_requested)
+	if grid.client != null:
+		grid.network_selection_changed.connect(_refresh_network_spell_button)
+		grid.network_spell_menu_requested.connect(_show_spell_menu)
+		_btn_move.hide()
+		_btn_attack.hide()
+		_btn_action.tooltip_text = "Заклинания Некроманта"
 
 
 # --- Построение --------------------------------------------------------------
@@ -401,13 +413,27 @@ func _refresh_plaque(unit: Unit) -> void:
 
 
 func _position_plaque(unit: Unit) -> void:
-	var pos := grid.figure_screen_pos(unit)
+	_position_plaque_at(grid.figure_screen_pos(unit))
+
+
+func _position_plaque_at(pos: Vector2) -> void:
 	var view := get_viewport_rect().size
 	var size := _actions.size
 	var target := pos + Vector2(grid.hex_size + 12.0, -size.y * 0.5)
 	target.x = clampf(target.x, 8.0, maxf(8.0, view.x - size.x - 8.0))
 	target.y = clampf(target.y, 8.0, maxf(8.0, view.y - size.y - 8.0))
 	_actions.position = target
+
+
+func _refresh_network_spell_button() -> void:
+	_actions.visible = grid.can_open_network_spells()
+	if not _actions.visible:
+		_spell_menu.hide()
+		return
+	_btn_action.show()
+	_btn_action.disabled = grid.is_spell_activation_pending()
+	_actions.reset_size()
+	_position_plaque_at(grid.network_spell_button_position())
 
 
 ## Панели биомассы всплывают под плашкой кнопок.
@@ -508,10 +534,31 @@ func _tile_lines(coord: Vector2i) -> Array[String]:
 func _choose(mode: String) -> void:
 	if grid == null:
 		return
+	if grid.client != null:
+		if mode == "action":
+			grid.request_network_spell_menu()
+		return
 	if mode == "action" and selected != null:
-		grid.status.emit(selected.ability_text)
+		if selected.abilities.has("cast_spell"):
+			_show_spell_menu()
+		else:
+			grid.status.emit(selected.ability_text)
 		return
 	grid.choose_action(mode)
+
+
+func _show_spell_menu() -> void:
+	var spells := grid.necromancer_spells()
+	if spells.is_empty():
+		return
+	_spell_menu.clear()
+	for spell in spells:
+		var index := _spell_menu.item_count
+		_spell_menu.add_item("%s (%d эсс.)" % [spell["label"], spell["cost"]])
+		_spell_menu.set_item_metadata(index, spell)
+		_spell_menu.set_item_disabled(index, not spell["available"])
+	var position_below := _actions.get_screen_position() + Vector2(0.0, _actions.size.y + 4.0)
+	_spell_menu.popup(Rect2i(Vector2i(position_below), Vector2i(280, 0)))
 
 
 func _refresh_resource() -> void:

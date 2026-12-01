@@ -5,6 +5,8 @@ extends RefCounted
 ## GUI-клиент рисует серверный state и шлёт intent через этот класс. Чистая логика,
 ## без сцен — проверяется тестом tests/e2e_game.gd.
 
+signal message_received(message: Dictionary)
+
 var ws: WebSocketPeer = null
 var inbox: Array = []
 var connected: bool = false
@@ -97,3 +99,4 @@ func _on_message(m) -> void:
 			state = m.get("payload", {})
 		"event":
 			events.append(m.get("payload", {}))
+	message_received.emit(m)

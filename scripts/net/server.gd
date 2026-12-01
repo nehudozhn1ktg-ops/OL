@@ -218,6 +218,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_move(p, token, game, payload)
 		"attack":
 			_attack(p, token, game, payload)
+		"cast_spell":
+			_cast_spell(p, token, game, payload)
 		_:
 			_send(p, {"type": "rejected", "reason": "действие не поддерживается"})
 
@@ -256,9 +258,14 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	if defender == null:
 		_send(p, {"type": "rejected", "reason": "нет цели на этой клетке"})
 		return
-	var verdict := game.can_attack(attacker, defender)
+	# Клик по цели может активировать фигуру. Проверяем цель до расхода активации.
+	var activate_on_attack := bool(payload.get("activate", false)) and not attacker.activated
+	var verdict := game.can_attack(attacker, defender, 0, not activate_on_attack)
 	if not verdict["ok"]:
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
+		return
+	if activate_on_attack and not game.activate(attacker):
+		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
 		return
 	var blow := game.attack(attacker, defender)
 	_broadcast(token, {"type": "event", "payload": blow})
@@ -271,13 +278,67 @@ func _coord(v) -> Vector2i:
 	return Vector2i(-999999, -999999)
 
 
+func _valid_spell_coord(value: Variant) -> bool:
+	if not value is Array or value.size() != 2:
+		return false
+	for component in value:
+		if not (component is int or component is float):
+			return false
+		var number := float(component)
+		if not is_finite(number) or absf(number) > 2147483647.0 or number != floorf(number):
+			return false
+	return true
+
+
+func _cast_spell(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if game.winner != 0:
+		_send(p, {"type": "rejected", "reason": "партия завершена"})
+		return
+	if not _valid_spell_coord(payload.get("from")) or not _valid_spell_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты заклинания"})
+		return
+	var caster := game.unit_at(_coord(payload["from"]))
+	if caster == null or caster.owner != int(p["player"]) or not caster.abilities.has("cast_spell"):
+		_send(p, {"type": "rejected", "reason": "на исходной клетке нет вашего Некроманта"})
+		return
+
+	var target := _coord(payload["target"])
+	var spell := str(payload.get("spell", ""))
+	var result: Dictionary
+	match spell:
+		"summon":
+			result = game.summon(caster, str(payload.get("unit_id", "")), target)
+		"resurrect":
+			var fallen: Unit
+			var fallen_id := str(payload.get("fallen_id", ""))
+			for unit in game.graveyard:
+				if unit.owner == caster.owner and str(unit.get_instance_id()) == fallen_id:
+					fallen = unit
+					break
+			result = game.resurrect(caster, fallen, target)
+		"slay":
+			result = game.slay(caster, game.unit_at(target))
+		_:
+			_send(p, {"type": "rejected", "reason": "неизвестное заклинание"})
+			return
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+
+	_broadcast(token, {"type": "event", "payload": {"kind": "spell", "spell": spell,
+		"player": caster.owner, "target": [target.x, target.y], "reason": result["reason"]}})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
 ## Компактное состояние матча для рассылки клиентам.
 func _state(token: String) -> Dictionary:
 	var game: Game = rooms[token]["game"]
 	var units: Array = []
 	for u in game.units:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
-			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved})
+			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved,
+			"attacked": u.attacked, "acted": u.acted, "can_cast_spell": u.abilities.has("cast_spell"),
+			"kind": u.kind})
 	return {
 		"current_player": game.current_player,
 		"turn_number": game.turn_number,
@@ -296,7 +357,45 @@ func _broadcast(token: String, msg: Dictionary) -> void:
 
 
 func _send(p: Dictionary, msg: Dictionary) -> void:
+	if msg["type"] == "state":
+		var game: Game = rooms[p["room"]]["game"]
+		var seat := int(p["player"])
+		if game.factions.get(seat) == "undead":
+			var state: Dictionary = msg["payload"].duplicate()
+			state["necromancy"] = _necromancy_state(game, seat)
+			msg = {"type": "state", "payload": state}
 	p["ws"].send_text(JSON.stringify(msg))
+
+
+func _necromancy_state(game: Game, seat: int) -> Dictionary:
+	var summons: Array[Dictionary] = []
+	var definitions: Dictionary = game.summon_defs.get(seat, {})
+	for id in definitions:
+		var definition: Dictionary = definitions[id]
+		summons.append({"id": id, "name": definition["name"], "kind": definition["kind"]})
+	var fallen: Array[Dictionary] = []
+	for unit in game.graveyard:
+		if unit.owner == seat and unit.kind != "king":
+			fallen.append({"id": str(unit.get_instance_id()), "name": unit.name_ru, "kind": unit.kind})
+	var spells := {}
+	if game.current_player == seat and game.winner == 0:
+		for caster in game.units_of(seat):
+			if caster.abilities.has("cast_spell") and game.can_act(caster)["ok"]:
+				spells[str(caster.coord)] = _network_spells(game, caster)
+	return {"essence": game.essence_of(seat), "summons": summons, "fallen": fallen, "spells": spells}
+
+
+func _network_spells(game: Game, caster: Unit) -> Array[Dictionary]:
+	var spells := game.necromancer_spells(caster)
+	for spell in spells:
+		if spell.has("unit"):
+			spell["fallen_id"] = str(spell["unit"].get_instance_id())
+			spell.erase("unit")
+		var targets: Array = []
+		for coord in spell["targets"]:
+			targets.append([coord.x, coord.y])
+		spell["targets"] = targets
+	return spells
 
 
 ## Непредсказуемый invite token: 16 байт из CSPRNG → 32 hex-символа.
