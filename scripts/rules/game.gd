@@ -905,12 +905,23 @@ func spend_energy(player: int, amount: int) -> bool:
 	return true
 
 
-## +1 активация в этот ход (патч 7). Раз в ход, тратит 1 энергию.
-func use_nature_energy(player: int) -> Dictionary:
+func can_use_nature_energy(player: int) -> Dictionary:
+	if player != current_player or factions.get(player) != "elves" or winner != 0:
+		return {"ok": false, "reason": "энергия природы доступна эльфам в свой ход"}
+	if not pending_attack.is_empty():
+		return {"ok": false, "reason": "сначала завершите атаку"}
 	if energy_of(player) < 1:
 		return {"ok": false, "reason": "нет энергии природы"}
 	if int(extra_activations.get(player, 0)) >= 1:
 		return {"ok": false, "reason": "энергия уже использована в этот ход"}
+	return {"ok": true, "reason": ""}
+
+
+## +1 активация в этот ход (патч 7). Раз в ход, тратит 1 энергию.
+func use_nature_energy(player: int) -> Dictionary:
+	var verdict := can_use_nature_energy(player)
+	if not verdict["ok"]:
+		return verdict
 	spend_energy(player, 1)
 	extra_activations[player] = 1
 	return {"ok": true, "reason": "+1 активация в этот ход"}

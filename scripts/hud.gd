@@ -48,6 +48,7 @@ var _defend_title: Label
 var _btn_armor: Button
 var _btn_skip_defense: Button
 var _btn_end: Button
+var _btn_nature: Button
 ## Подсказка ходит за курсором; на снимке её ставят в заданную точку.
 var _follow_mouse: bool = true
 
@@ -67,6 +68,7 @@ func _ready() -> void:
 	_build_defend()
 	_build_tooltip()
 	_build_end_turn()
+	_build_nature_energy()
 	_refresh_resource()
 
 
@@ -85,6 +87,7 @@ func bind(grid_: HexGrid) -> void:
 		_btn_attack.hide()
 		_btn_action.tooltip_text = "Заклинания Некроманта"
 		_refresh_network_defense()
+	_refresh_nature_energy()
 
 
 # --- Построение --------------------------------------------------------------
@@ -290,6 +293,52 @@ func _build_end_turn() -> void:
 func _on_end_turn() -> void:
 	if grid != null:
 		grid.end_turn()
+
+
+func _build_nature_energy() -> void:
+	_btn_nature = Button.new()
+	_btn_nature.name = "NatureEnergy"
+	_btn_nature.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_btn_nature.offset_left = -250.0
+	_btn_nature.offset_right = -12.0
+	_btn_nature.offset_top = 58.0
+	_btn_nature.offset_bottom = 96.0
+	_btn_nature.add_theme_stylebox_override("normal", _panel_style(Color("#1b2230")))
+	_btn_nature.add_theme_stylebox_override("hover", _panel_style(Color("#26344a")))
+	_btn_nature.pressed.connect(_on_nature_energy)
+	_btn_nature.hide()
+	add_child(_btn_nature)
+
+
+func _on_nature_energy() -> void:
+	if _btn_nature.disabled or not _btn_nature.visible:
+		return
+	if grid.client != null:
+		grid.client.intent("nature_energy")
+	else:
+		var verdict := grid.game.use_nature_energy(grid.game.current_player)
+		grid.status.emit(verdict["reason"])
+		_refresh_nature_energy()
+
+
+func _refresh_nature_energy() -> void:
+	if grid == null:
+		return
+	var availability := {}
+	if grid.client != null:
+		var state := grid.client.state
+		if int(state.get("current_player", 0)) == grid.client.seat:
+			availability = state.get("nature_energy", {})
+	else:
+		var player := grid.game.current_player
+		if grid.game.factions.get(player) == "elves" and grid.game.winner == 0:
+			availability = grid.game.can_use_nature_energy(player)
+			availability["remaining"] = grid.game.energy_of(player)
+	_btn_nature.visible = not availability.is_empty()
+	if _btn_nature.visible:
+		_btn_nature.text = "Энергия природы · %d" % int(availability["remaining"])
+		_btn_nature.disabled = not availability["ok"]
+		_btn_nature.tooltip_text = str(availability["reason"]) if _btn_nature.disabled else "+1 активация в этот ход"
 
 
 func _panel_style(color: Color = Color(0.06, 0.07, 0.09, 0.88)) -> StyleBoxFlat:
@@ -615,6 +664,7 @@ func _process(_delta: float) -> void:
 	if grid != null and grid.client != null and _defend_panel.visible:
 		_refresh_defense_countdown()
 	_refresh_resource()
+	_refresh_nature_energy()
 	if _tooltip.visible and _follow_mouse:
 		var mouse := get_global_mouse_position()
 		var view := get_viewport_rect().size

@@ -230,6 +230,12 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_attack(p, token, game, payload)
 		"cast_spell":
 			_cast_spell(p, token, game, payload)
+		"nature_energy":
+			var verdict := game.use_nature_energy(game.current_player)
+			if not verdict["ok"]:
+				_send(p, {"type": "rejected", "reason": verdict["reason"]})
+				return
+			_broadcast(token, {"type": "state", "payload": _state(token)})
 		_:
 			_send(p, {"type": "rejected", "reason": "действие не поддерживается"})
 
@@ -401,6 +407,10 @@ func _state(token: String) -> Dictionary:
 			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved,
 			"attacked": u.attacked, "acted": u.acted, "can_cast_spell": u.abilities.has("cast_spell"),
 			"kind": u.kind})
+	var nature_energy := {}
+	if game.factions.get(game.current_player) == "elves" and game.winner == 0:
+		nature_energy = game.can_use_nature_energy(game.current_player)
+		nature_energy["remaining"] = game.energy_of(game.current_player)
 	var state := {
 		"current_player": game.current_player,
 		"turn_number": game.turn_number,
@@ -408,6 +418,7 @@ func _state(token: String) -> Dictionary:
 		"is_day": game.is_day,
 		"winner": game.winner,
 		"scores": game.scores.duplicate(),
+		"nature_energy": nature_energy,
 		"units": units,
 	}
 	var defender := game.pending_defender()
