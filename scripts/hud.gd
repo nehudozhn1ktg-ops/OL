@@ -547,16 +547,23 @@ func _refresh_stats(unit: Unit) -> void:
 	var game: Game = grid.game
 	var terrain := game.terrain_defense_bonus(unit, 1)
 	var aura := game.aura_defense_bonus(unit)
-	var armor_total := unit.armor + terrain + aura + unit.armor_boost
+	var lianor_defense := game.lianor_terrain_bonus(unit, Board.TERRAIN_FOREST)
+	var lianor_attack := game.lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
+	var armor_total := unit.armor + terrain + aura + unit.armor_boost + lianor_defense
+	var damage_total := unit.damage + lianor_attack
 
-	_lbl_damage.text = "%d-%d" % [unit.damage + 1, unit.damage + 4]
+	_lbl_damage.text = "%d-%d" % [damage_total + 1, damage_total + 4]
 	_lbl_damage_src.text = "(бонус %d)" % unit.damage
-	_lbl_move.text = "%d" % unit.move
+	if lianor_attack > 0:
+		_lbl_damage_src.text = "(база %d + укреп. %d)" % [unit.damage, lianor_attack]
+	_lbl_move.text = "%d" % (unit.move + game.lianor_terrain_bonus(unit, Board.TERRAIN_GRASS))
 
 	_lbl_armor.text = "%d-%d" % [armor_total + 1, armor_total + 4]
 	var parts: Array[String] = [str(unit.armor)]
 	if terrain > 0:
 		parts.append("%s %d" % [grid.terrain_name(game.board.terrain_at(unit.coord)), terrain])
+	if lianor_defense > 0:
+		parts.append("Лианор %d" % lianor_defense)
 	if aura > 0:
 		parts.append("аура %d" % aura)
 	if unit.armor_boost > 0:
