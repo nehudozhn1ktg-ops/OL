@@ -1,6 +1,8 @@
 extends RefCounted
 class_name Game
 
+const MIN_ATTACK_DAMAGE := 1
+
 ## Партия по правилам 0.7.1.
 ##
 ## Ход: активируются две фигуры (движение + атака), остальные только двигаются.
@@ -732,6 +734,7 @@ func _strike(attacker: Unit, defender: Unit, extra_damage: int = 0, min_attack: 
 		else:
 			raw = dice.d4(min_attack)
 		damage = _damage_from_attack_roll(attacker, defender.coord, raw) + extra_damage
+	damage = maxi(MIN_ATTACK_DAMAGE, damage)
 	var shield_bonus: int = 2 if defender.shield else 0
 	var raw_def: int = dice.d4()
 	if defender.abilities.has("crystal_gamble") and raw_def % 2 == 0:
@@ -1036,9 +1039,7 @@ func attack_barricade(attacker: Unit, coord: Vector2i) -> Dictionary:
 	if not verdict["ok"]:
 		return {"destroyed": false, "reason": verdict["reason"]}
 	attacker.attacked = true
-	var damage := _damage_from_attack_roll(attacker, coord, dice.d4())
-	if damage < Board.BARRICADE_HP:
-		return {"destroyed": false, "damage": damage, "reason": "атака не нанесла урона баррикаде"}
+	var damage := maxi(MIN_ATTACK_DAMAGE, _damage_from_attack_roll(attacker, coord, dice.d4()))
 	board.barricade_objects.erase(coord)
 	return {"destroyed": true, "damage": damage, "reason": "баррикада разрушена"}
 
