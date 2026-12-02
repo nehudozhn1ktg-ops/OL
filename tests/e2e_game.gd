@@ -184,6 +184,7 @@ func _test_attack_from_game_scene(server: GameServer, clients: Array[GameClient]
 	_check("все четыре игровых экрана показывают один результат боя",
 		same_result and hint.text.begins_with("Атака: урон"))
 	_test_flag_from_game_scene(server, clients, token, scenes)
+	_test_castling_from_game_scene(server, clients, token, scenes)
 	for scene in scenes:
 		scene.free()
 
@@ -269,3 +270,100 @@ func _test_flag_from_game_scene(server: GameServer, clients: Array[GameClient], 
 	_pump(server, clients, 160)
 	_check("следующий клик по освобождённой клетке перемещает короля",
 		king.coord == flag and int(game.scores[1]) == initial_score + 3)
+
+
+func _test_castling_from_game_scene(server: GameServer, clients: Array[GameClient], token: String,
+		scenes: Array[Node]) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var people: Array[Unit] = []
+	var attacker: Unit
+	for unit in game.units:
+		if unit.owner == 3:
+			people.append(unit)
+		if unit.owner == 4 and unit.can_attack and attacker == null:
+			attacker = unit
+	var cells: Array[Vector2i] = []
+	for cell: Vector2i in game.board.cells:
+		if game.board.terrain_at(cell) != Board.TERRAIN_GRASS or game.unit_at(cell) != null:
+			continue
+		for neighbor in game.board.neighbors(cell):
+			if game.board.terrain_at(neighbor) == Board.TERRAIN_GRASS and game.unit_at(neighbor) == null:
+				cells.append(neighbor)
+		if cells.size() >= 2:
+			cells.push_front(cell)
+			break
+		cells.clear()
+	_check("найдены фигуры и клетки для рокировок", people.size() >= 2 and attacker != null and cells.size() >= 3)
+	if people.size() < 2 or attacker == null or cells.size() < 3:
+		return
+	var first := people[0]
+	var ally := people[1]
+	first.coord = cells[0]
+	ally.coord = cells[1]
+	attacker.coord = cells[2]
+	game.current_player = 3
+	game.begin_turn()
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 100)
+
+	var grid: HexGrid = scenes[2].get_node("HexGrid")
+	grid._click(first.coord)
+	var button := scenes[2].find_child("Castle", true, false) as Button
+	_check("на поле Ордена доступна кнопка активной рокировки", button != null and button.is_visible_in_tree())
+	if button != null:
+		button.pressed.emit()
+		grid._click(ally.coord)
+		_pump(server, clients, 150)
+	_check("активная рокировка меняет фигуры местами и сохраняет атаку и движение",
+		first.coord == cells[1] and ally.coord == cells[0] and first.activated
+		and not first.attacked and not first.moved)
+
+	var defender := game.unit_at(cells[0])
+	var replacement := game.unit_at(cells[1])
+	game.current_player = 4
+	game.begin_turn()
+	game.dice.force([4, 1], ["white"])
+	attacker.damage = 8
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 100)
+	var attack_grid: HexGrid = scenes[3].get_node("HexGrid")
+	attack_grid._click(attacker.coord)
+	attack_grid._click(defender.coord)
+	_pump(server, clients, 150)
+	var defense: Dictionary = clients[2].state.get("pending_defense", {})
+	_check("сетевой удар ждёт защитную рокировку до броска",
+		defense.get("kind") == "castle" and game.dice.forced_rolls.size() == 2
+		and int(defense.get("remaining_ms", 0)) in range(29000, 30001))
+	if defense.has("id"):
+		clients[3].intent("defend_attack", {"defense_id": int(defense["id"]), "boost": false})
+		_pump(server, clients, 120)
+	_check("атакующий не может пропустить ответ за защитника", game.pending_defender() == defender)
+	grid._click(replacement.coord)
+	_pump(server, clients, 150)
+	_check("защитная рокировка перенаправила удар и ранила выбранного союзника",
+		replacement.coord == cells[0] and replacement.wounded and not defender.wounded
+		and game.pending_defender() == null)
+	var synced := true
+	for client in clients:
+		synced = synced and client.events == clients[2].events and not client.state.has("pending_defense")
+	_check("четыре клиента получили один результат защитной рокировки", synced)
+
+	game.begin_turn()
+	defender.coord = cells[0]
+	replacement.coord = cells[1]
+	game.dice.forced_rolls.clear()
+	game.dice.forced_coins.clear()
+	game.dice.force([4, 1], ["white"])
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 100)
+	attack_grid._click(attacker.coord)
+	attack_grid._click(defender.coord)
+	_pump(server, clients, 150)
+	var next_defense: Dictionary = clients[2].state.get("pending_defense", {})
+	_check("повторное нападение открывает отдельное окно рокировки",
+		next_defense.get("kind") == "castle" and next_defense.get("id") != defense.get("id"))
+	server.rooms[token]["defense_deadline_ms"] = Time.get_ticks_msec()
+	_pump(server, clients, 150)
+	_check("истечение времени проводит удар по исходной цели без обмена",
+		defender.wounded and defender.coord == cells[0] and replacement.coord == cells[1]
+		and game.pending_defender() == null and clients[2].events.back().get("defense_timed_out", false))

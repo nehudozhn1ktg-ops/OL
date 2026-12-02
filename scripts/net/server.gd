@@ -228,6 +228,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_move(p, token, game, payload)
 		"attack":
 			_attack(p, token, game, payload)
+		"castle":
+			_castle(p, token, game, payload)
 		"place_cocoon":
 			_place_cocoon(p, token, game, payload)
 		"cast_spell":
@@ -270,6 +272,28 @@ func _move(p: Dictionary, token: String, game: Game, payload: Dictionary) -> voi
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
 		return
 	game.move_unit(unit, to)
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _castle(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты рокировки"})
+		return
+	var unit := game.unit_at(_coord(payload["from"]))
+	if unit == null:
+		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
+		return
+	var target := game.unit_at(_coord(payload["target"]))
+	var verdict := game.can_castle(unit, target, false)
+	if not verdict["ok"]:
+		_send(p, {"type": "rejected", "reason": verdict["reason"]})
+		return
+	if not unit.activated and not game.activate(unit):
+		_send(p, {"type": "rejected", "reason": game.can_activate(unit)["reason"]})
+		return
+	var result := game.castle(unit, target)
+	result["kind"] = "castle"
+	_broadcast(token, {"type": "event", "payload": result})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
@@ -318,7 +342,7 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	if not declaration["ok"]:
 		_send(p, {"type": "rejected", "reason": declaration["reason"]})
 		return
-	if game.can_defend_with_biomass(defender):
+	if declaration["needs_defense"]:
 		_start_defense_window(token)
 		_broadcast(token, {"type": "state", "payload": _state(token)})
 	else:
@@ -340,6 +364,16 @@ func _defend_attack(p: Dictionary, token: String, game: Game, payload: Dictionar
 		_finish_network_attack(token, game, true)
 		_send(p, {"type": "rejected", "reason": "время ответа истекло"})
 		return
+	if payload.has("castle_target"):
+		if not _valid_coord(payload["castle_target"]):
+			_send(p, {"type": "rejected", "reason": "неверная клетка рокировки"})
+			return
+		var result := game.castle_defense(defender, game.unit_at(_coord(payload["castle_target"])))
+		if not result["ok"]:
+			_send(p, {"type": "rejected", "reason": result["reason"]})
+			return
+		_finish_network_attack(token, game, false, result["reason"])
+		return
 	var boost = payload.get("boost")
 	if not boost is bool:
 		_send(p, {"type": "rejected", "reason": "нужно выбрать усиление или пропуск"})
@@ -360,9 +394,11 @@ func _expire_defense_waits() -> void:
 			_finish_network_attack(token, room["game"], true)
 
 
-func _finish_network_attack(token: String, game: Game, timed_out: bool = false) -> void:
+func _finish_network_attack(token: String, game: Game, timed_out: bool = false, defense_note: String = "") -> void:
 	rooms[token].erase("defense_deadline_ms")
 	var blow := game.resolve_attack()
+	if not defense_note.is_empty():
+		blow["reason"] = defense_note + ". " + str(blow.get("reason", ""))
 	if game.pending_defender() != null:
 		_start_defense_window(token)
 	if timed_out:
@@ -459,6 +495,7 @@ func _state(token: String) -> Dictionary:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
 			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved,
 			"attacked": u.attacked, "acted": u.acted, "can_cast_spell": u.abilities.has("cast_spell"),
+			"can_castle": game.factions.get(u.owner) == "people" and not u.castled,
 			"kind": u.kind})
 	var cocoons: Array[Dictionary] = []
 	for player in game.cocoon:
@@ -495,8 +532,14 @@ func _state(token: String) -> Dictionary:
 		state["cocoon_control"] = control
 	var defender := game.pending_defender()
 	if defender != null:
+		var choices: Array = []
+		for ally in game.castle_defense_targets(defender):
+			choices.append([ally.coord.x, ally.coord.y])
+		var kind := "explosion" if game.pending_attack.has("blast_damage") else "attack"
+		if not choices.is_empty():
+			kind = "castle"
 		state["pending_defense"] = {"id": rooms[token]["defense_id"], "player": defender.owner,
-			"kind": "explosion" if game.pending_attack.has("blast_damage") else "attack",
+			"kind": kind, "castle_targets": choices,
 			"target": [defender.coord.x, defender.coord.y],
 			"remaining_ms": maxi(0, int(rooms[token]["defense_deadline_ms"]) - Time.get_ticks_msec())}
 	return state

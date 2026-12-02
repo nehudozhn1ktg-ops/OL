@@ -267,6 +267,8 @@ func _draw() -> void:
 	for target in attack_targets:
 		if board.has_cell(target.coord):
 			_draw_outline(target.coord, COLOR_ATTACK, 3.0)
+	for cell in defensive_castle_cells():
+		_draw_outline(cell, COLOR_SELECTED, 4.0)
 
 	if client != null:
 		for cocoon in client.state.get("cocoons", []):
@@ -362,7 +364,7 @@ func select_unit(unit: Unit) -> void:
 
 ## Действие из панели: передвижение / атака / особое действие.
 func choose_action(mode: String) -> void:
-	if selected_unit == null:
+	if selected_unit == null or pending_defense:
 		return
 	selected_spell.clear()
 	match mode:
@@ -386,6 +388,82 @@ func choose_action(mode: String) -> void:
 			attack_targets = []
 	action_changed.emit(action_mode)
 	queue_redraw()
+
+
+func active_castle_cells() -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	if client != null:
+		if int(client.state.get("current_player", 0)) != client.seat or int(client.state.get("winner", 0)) != 0:
+			return cells
+		if not network_defense().is_empty() or not _network_unit_at(_net_selected).get("can_castle", false):
+			return cells
+		for cell in board.neighbors(_net_selected):
+			if int(_network_unit_at(cell).get("owner", 0)) == client.seat:
+				cells.append(cell)
+	elif selected_unit != null and not pending_defense:
+		for cell in board.neighbors(selected_unit.coord):
+			if game.can_castle(selected_unit, game.unit_at(cell), false)["ok"]:
+				cells.append(cell)
+	return cells
+
+
+func choose_castling() -> void:
+	var targets := active_castle_cells()
+	if targets.is_empty():
+		return
+	action_mode = "castle"
+	legal_cells = targets
+	attack_targets.clear()
+	action_changed.emit(action_mode)
+	status.emit("Рокировка. Выберите подсвеченного союзника.")
+	queue_redraw()
+
+
+func _active_castle_at(coord: Vector2i) -> void:
+	if not legal_cells.has(coord):
+		status.emit("Выберите подсвеченного союзника для рокировки.")
+		return
+	if client != null:
+		client.intent("castle", {"from": [_net_selected.x, _net_selected.y], "target": [coord.x, coord.y]})
+		_clear_selection()
+		return
+	if not selected_unit.activated and not game.activate(selected_unit):
+		status.emit(game.can_activate(selected_unit)["reason"])
+		return
+	var result := game.castle(selected_unit, game.unit_at(coord))
+	if result["ok"]:
+		select_unit(selected_unit)
+		action_changed.emit("")
+	status.emit(result["reason"])
+
+
+func defensive_castle_cells() -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	if client != null:
+		var defense := network_defense()
+		if int(defense.get("player", 0)) == client.seat:
+			for coord in defense.get("castle_targets", []):
+				cells.append(Vector2i(int(coord[0]), int(coord[1])))
+	elif pending_defense:
+		for ally in game.castle_defense_targets(game.pending_defender()):
+			cells.append(ally.coord)
+	return cells
+
+
+func _defensive_castle_at(coord: Vector2i) -> void:
+	if not defensive_castle_cells().has(coord):
+		return
+	if client != null:
+		if _defense_reply_id != 0 or network_defense_remaining_ms() == 0:
+			return
+		_defense_reply_id = int(network_defense()["id"])
+		client.intent("defend_attack", {"defense_id": _defense_reply_id, "castle_target": [coord.x, coord.y]})
+		network_defense_changed.emit()
+		return
+	var result := game.castle_defense(game.pending_defender(), game.unit_at(coord))
+	if result["ok"]:
+		pending_defense = false
+		_finish_attack(result["reason"])
 
 
 func necromancer_spells() -> Array[Dictionary]:
@@ -511,12 +589,14 @@ func choose_defense(boost: bool) -> void:
 
 
 ## Выполнить отложенный бросок и показать итог.
-func _finish_attack() -> void:
+func _finish_attack(defense_note: String = "") -> void:
 	var blow := game.resolve_attack()
 	var text := "Атака: урон %d против защиты %d. %s" % [
 		blow["damage"], blow["defense"], blow["reason"]]
 	if blow.get("kind") == "explosion":
 		text = str(blow["reason"])
+	if not defense_note.is_empty():
+		text = defense_note + ". " + text
 	_clear_selection()
 	if game.pending_defender() != null:
 		pending_defense = true
@@ -530,6 +610,7 @@ func _network_click(coord: Vector2i) -> void:
 	if int(client.state.get("winner", 0)) > 0:
 		return
 	if not network_defense().is_empty():
+		_defensive_castle_at(coord)
 		return
 	if int(client.state.get("current_player", 0)) != client.seat:
 		status.emit("Сейчас ход другого игрока.")
@@ -538,6 +619,9 @@ func _network_click(coord: Vector2i) -> void:
 		return
 	if action_mode == "cocoon":
 		_place_selected_cocoon(coord)
+		return
+	if action_mode == "castle":
+		_active_castle_at(coord)
 		return
 	if action_mode == "spell":
 		_cast_network_spell(coord)
@@ -610,7 +694,7 @@ func request_network_spell_menu() -> void:
 		client.intent("activate", {"from": [_net_selected.x, _net_selected.y]})
 
 
-func network_spell_button_position() -> Vector2:
+func network_selection_position() -> Vector2:
 	return to_global(hex_to_pixel(_net_selected))
 
 
@@ -655,7 +739,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "explosion", "flag"]:
+			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -691,7 +775,7 @@ func _on_network_message(message: Dictionary) -> void:
 				if defense_id != 0:
 					_clear_selection()
 					if int(defense["player"]) == client.seat:
-						status.emit("Атака объявлена. Усильте броню биомассой или пропустите.")
+						status.emit("Атака объявлена. Выберите ответ или пропустите.")
 					else:
 						status.emit("Атака объявлена. Ждём ответа защитника.")
 				network_defense_changed.emit()
@@ -712,9 +796,13 @@ func _click(coord: Vector2i) -> void:
 		_network_click(coord)
 		return
 	if pending_defense:
+		_defensive_castle_at(coord)
 		return
 	if action_mode == "cocoon":
 		_place_selected_cocoon(coord)
+		return
+	if action_mode == "castle":
+		_active_castle_at(coord)
 		return
 	if action_mode == "spell":
 		_cast_spell(coord)
@@ -737,7 +825,7 @@ func _click(coord: Vector2i) -> void:
 			attack_targets.clear()
 			legal_cells.clear()
 			action_changed.emit("")
-			status.emit("Атака объявлена. Защитник: «Броня +1» за биомассу или пропустить.")
+			status.emit("Атака объявлена. Защитник может ответить или пропустить.")
 			defense_requested.emit(clicked)
 			queue_redraw()
 			return

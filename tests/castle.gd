@@ -9,8 +9,13 @@ var checks: int = 0
 
 
 func _init() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	_test_active_castle()
 	_test_defensive_castle()
+	_test_local_scene()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
@@ -78,3 +83,38 @@ func _test_defensive_castle() -> void:
 
 	var blow := game.resolve_attack()
 	_check("бросок прошёл по перенаправленной цели", blow.has("damage"))
+
+
+func _test_local_scene() -> void:
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	var game := _make_game()
+	grid.game = game
+	grid.board = game.board
+	grid.faction_ids = {1: "people", 2: "undead"}
+	game.factions = grid.faction_ids
+	var first := game.add_unit(1, Vector2i(0, 0)).configure("pawn", 2, 0, 0)
+	var ally := game.add_unit(1, Vector2i(1, 0)).configure("pawn", 2, 0, 0)
+	var attacker := game.add_unit(2, Vector2i(0, 1)).configure("pawn", 2, 8, 0)
+	grid._click(first.coord)
+	var button := scene.find_child("Castle", true, false) as Button
+	_check("в локальной партии есть кнопка рокировки", button != null and button.is_visible_in_tree())
+	if button != null:
+		button.pressed.emit()
+		grid._click(ally.coord)
+	_check("рокировка на локальном поле меняет фигуры местами", first.coord == Vector2i(1, 0))
+
+	game.current_player = 2
+	game.begin_turn()
+	game.dice.force([4, 1], ["white"])
+	grid._click(attacker.coord)
+	grid.choose_action("attack")
+	var defender := game.unit_at(Vector2i.ZERO)
+	grid._click(defender.coord)
+	_check("локальная атака ждёт выбора соседнего союзника", grid.pending_defense)
+	var replacement := game.unit_at(Vector2i(1, 0))
+	grid._click(replacement.coord)
+	_check("локальная защитная рокировка перенаправила атаку",
+		not grid.pending_defense and replacement.wounded and not defender.wounded)
+	scene.free()

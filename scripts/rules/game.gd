@@ -375,12 +375,12 @@ func swap(unit: Unit, target: Unit) -> Dictionary:
 
 ## Активная рокировка: активированная фигура меняется местами с соседней своей.
 ## Раз за ход фигуры, не заменяет атаку/передвижение, доступна только людям.
-func can_castle(unit: Unit, target: Unit) -> Dictionary:
+func can_castle(unit: Unit, target: Unit, require_activation: bool = true) -> Dictionary:
 	if unit.owner != current_player:
 		return {"ok": false, "reason": "сейчас ход другого игрока"}
 	if str(factions.get(unit.owner, "")) != "people":
 		return {"ok": false, "reason": "рокировка доступна только Ордену креста"}
-	if not unit.activated:
+	if require_activation and not unit.activated:
 		return {"ok": false, "reason": "фигура не активирована"}
 	if unit.castled:
 		return {"ok": false, "reason": "эта фигура уже рокировалась в этот ход"}
@@ -409,25 +409,26 @@ func castle(unit: Unit, target: Unit) -> Dictionary:
 ## Защитная рокировка: можно ли атакуемую фигуру поменять местами с соседней своей
 ## до броска (атака перенаправится).
 func can_castle_defense(defender: Unit) -> bool:
+	return not castle_defense_targets(defender).is_empty()
+
+
+func castle_defense_targets(defender: Unit) -> Array[Unit]:
+	var targets: Array[Unit] = []
 	if pending_attack.is_empty() or pending_attack["defender"] != defender:
-		return false
+		return targets
 	if str(factions.get(defender.owner, "")) != "people":
-		return false
+		return targets
 	for unit in units:
 		if unit.owner != defender.owner or unit == defender:
 			continue
 		if board.distance(unit.coord, defender.coord) == 1:
-			return true
-	return false
+			targets.append(unit)
+	return targets
 
 
 func castle_defense(defender: Unit, target: Unit) -> Dictionary:
-	if not can_castle_defense(defender):
-		return {"ok": false, "reason": "защитная рокировка недоступна"}
-	if target == null or target == defender or target.owner != defender.owner:
-		return {"ok": false, "reason": "неверная цель рокировки"}
-	if board.distance(target.coord, defender.coord) != 1:
-		return {"ok": false, "reason": "рокировка только с соседней фигурой"}
+	if not castle_defense_targets(defender).has(target):
+		return {"ok": false, "reason": "выберите соседнего союзника для защитной рокировки"}
 	var a := defender.coord
 	defender.coord = target.coord
 	target.coord = a

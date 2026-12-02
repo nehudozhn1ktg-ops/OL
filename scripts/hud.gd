@@ -30,6 +30,7 @@ var _actions: PanelContainer
 var _btn_move: TextureButton
 var _btn_attack: TextureButton
 var _btn_action: TextureButton
+var _btn_castle: Button
 var _spell_menu: PopupMenu
 var _stats: PanelContainer
 var _lbl_damage: Label
@@ -84,7 +85,7 @@ func bind(grid_: HexGrid) -> void:
 	grid.tile_hovered_changed.connect(_on_tile_hovered_changed)
 	grid.defense_requested.connect(_on_defense_requested)
 	if grid.client != null:
-		grid.network_selection_changed.connect(_refresh_network_spell_button)
+		grid.network_selection_changed.connect(_refresh_network_actions)
 		grid.network_spell_menu_requested.connect(_show_spell_menu)
 		grid.network_defense_changed.connect(_refresh_network_defense)
 		_btn_move.hide()
@@ -116,6 +117,10 @@ func _build_actions() -> void:
 	row.add_child(_btn_move)
 	row.add_child(_btn_attack)
 	row.add_child(_btn_action)
+	_btn_castle = _boost_button(row, "Рокировка")
+	_btn_castle.name = "Castle"
+	_btn_castle.pressed.connect(func(): grid.choose_castling())
+	_btn_castle.hide()
 	_actions.visible = false
 
 
@@ -190,7 +195,7 @@ func _build_boost() -> void:
 	_boost_panel.visible = false
 
 
-func _boost_button(parent: VBoxContainer, text: String) -> Button:
+func _boost_button(parent: Container, text: String) -> Button:
 	var button := Button.new()
 	button.text = text
 	button.add_theme_font_size_override("font_size", 15)
@@ -470,14 +475,22 @@ func _on_tile_hovered_changed(coord: Vector2i, has_hover: bool) -> void:
 
 func _on_action_changed(mode: String) -> void:
 	_defend_panel.visible = false
+	if mode == "castle":
+		_actions.hide()
+	if grid.client != null:
+		return
 	if selected != null:
 		_update_buttons(selected)
 	_update_boost_visibility(mode)
 
 
 func _on_defense_requested(unit: Unit) -> void:
+	_actions.hide()
 	_defend_panel.visible = true
-	_position_defend_panel(grid.figure_screen_pos(unit))
+	var is_castle := not grid.defensive_castle_cells().is_empty()
+	_btn_armor.visible = not is_castle
+	_defend_title.text = "Рокировка: выберите союзника" if is_castle else "Защитник: ответ биомассой"
+	_position_defend_panel(grid.figure_screen_pos(unit), is_castle)
 
 
 func _refresh_network_defense() -> void:
@@ -488,23 +501,33 @@ func _refresh_network_defense() -> void:
 		return
 	_refresh_defense_countdown()
 	var target: Array = defense["target"]
-	_position_defend_panel(grid.to_global(grid.hex_to_pixel(Vector2i(int(target[0]), int(target[1])))))
+	var pos := grid.to_global(grid.hex_to_pixel(Vector2i(int(target[0]), int(target[1]))))
+	_position_defend_panel(pos, defense.get("kind") == "castle")
 
 
 func _refresh_defense_countdown() -> void:
 	var remaining := grid.network_defense_remaining_ms()
 	var can_reply := not grid.is_defense_reply_pending() and remaining != 0
+	var kind := str(grid.network_defense().get("kind", ""))
+	_btn_armor.visible = kind != "castle"
 	_btn_armor.disabled = not can_reply
 	_btn_skip_defense.disabled = not can_reply
 	if remaining >= 0:
-		var title := "Защита от Взрыва" if grid.network_defense().get("kind") == "explosion" else "Ответ биомассой"
+		var title := "Ответ биомассой"
+		if kind == "explosion":
+			title = "Защита от Взрыва"
+		elif kind == "castle":
+			title = "Рокировка: выберите союзника"
 		_defend_title.text = "%s — %d с" % [title, ceili(float(remaining) / 1000.0)]
 
 
-func _position_defend_panel(pos: Vector2) -> void:
+func _position_defend_panel(pos: Vector2, is_castle: bool = false) -> void:
 	var view := get_viewport_rect().size
 	_defend_panel.reset_size()
 	var size: Vector2 = _defend_panel.size
+	if is_castle:
+		_defend_panel.position = Vector2(maxf(8.0, view.x - size.x - 12.0), 58.0)
+		return
 	_defend_panel.position = Vector2(
 		clampf(pos.x + grid.hex_size + 12.0, 8.0, maxf(8.0, view.x - size.x - 8.0)),
 		clampf(pos.y - size.y * 0.5, 8.0, maxf(8.0, view.y - size.y - 8.0)))
@@ -531,6 +554,7 @@ func _refresh_plaque(unit: Unit) -> void:
 		_actions.visible = false
 		return
 	_update_buttons(unit)
+	_btn_castle.visible = not grid.active_castle_cells().is_empty()
 	_actions.visible = true
 	_actions.reset_size()
 	_position_plaque(unit)
@@ -549,15 +573,16 @@ func _position_plaque_at(pos: Vector2) -> void:
 	_actions.position = target
 
 
-func _refresh_network_spell_button() -> void:
-	_actions.visible = grid.can_open_network_spells()
+func _refresh_network_actions() -> void:
+	_btn_action.visible = grid.can_open_network_spells()
+	_btn_castle.visible = not grid.active_castle_cells().is_empty()
+	_actions.visible = _btn_action.visible or _btn_castle.visible
 	if not _actions.visible:
 		_spell_menu.hide()
 		return
-	_btn_action.show()
 	_btn_action.disabled = grid.is_spell_activation_pending()
 	_actions.reset_size()
-	_position_plaque_at(grid.network_spell_button_position())
+	_position_plaque_at(grid.network_selection_position())
 
 
 ## Панели биомассы всплывают под плашкой кнопок.
