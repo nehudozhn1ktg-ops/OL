@@ -40,6 +40,7 @@ var no_wound: bool = false
 var activated: bool = false
 var moved: bool = false
 var attacked: bool = false
+var turn_finished: bool = false
 ## Рокировка (люди): фигура уже рокировалась в этот ход (раз за ход).
 var castled: bool = false
 
@@ -94,10 +95,25 @@ func with_ability(ability: String) -> Unit:
 	return self
 
 
+func copy_unwounded(at: Vector2i) -> Unit:
+	var replica := Unit.new(owner, at, water_walk).configure(kind, move, damage, armor)
+	replica.name_ru = name_ru
+	replica.unit_id = unit_id
+	replica.range = range
+	replica.can_attack = can_attack
+	replica.abilities.assign(abilities)
+	replica.ability_text = ability_text
+	replica.elemental = elemental
+	replica.fusion = fusion
+	replica.no_wound = no_wound
+	return replica
+
+
 func reset_turn_state() -> void:
 	activated = false
 	moved = false
 	attacked = false
 	acted = false
+	turn_finished = false
 	castled = false
 	mp_left = move
