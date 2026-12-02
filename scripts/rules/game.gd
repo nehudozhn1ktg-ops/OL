@@ -1302,11 +1302,18 @@ func slay(caster: Unit, target: Unit) -> Dictionary:
 		return verdict
 	spend_essence(caster.owner, ESSENCE_SLAY)
 	var owner_id := caster.owner
-	var name_ru := target.name_ru
+	var reason := "заклинание уничтожило %s" % target.name_ru
+	if cocoon.has(target.owner):
+		# Копия входит в отряд до удаления оригинала, чтобы сохранить флаг,
+		# если исходная фигура была последней.
+		var cell: Vector2i = cocoon[target.owner]
+		cocoon.erase(target.owner)
+		units.append(target.copy_unwounded(cell))
+		reason += ". Кокон создал здоровую копию"
 	_remove(target)
 	_add_score(owner_id, 1)
 	caster.acted = true
-	return {"ok": true, "reason": "заклинание уничтожило %s" % name_ru}
+	return {"ok": true, "reason": reason}
 
 
 func attackable_targets(unit: Unit, extra_range: int = 0) -> Array[Unit]:
