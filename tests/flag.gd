@@ -70,6 +70,9 @@ func _test_needs_activation() -> void:
 	var unit := game.add_unit(1, Vector2i(0, 0)).configure("pawn", 2, 0, 0)
 	_check("без активации нельзя", game.can_attack_flag(unit, FLAG)["ok"] == false)
 	_check("причина названа", game.can_attack_flag(unit, FLAG)["reason"].contains("не активирована"))
+	game.activate(unit)
+	unit.acted = true
+	_check("после действия атаковать флаг нельзя", not game.can_attack_flag(unit, FLAG)["ok"])
 
 
 func _test_pawn_needs_four() -> void:
