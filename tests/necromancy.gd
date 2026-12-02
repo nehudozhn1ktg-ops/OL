@@ -13,11 +13,17 @@ var checks: int = 0
 
 
 func _init() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
 	_test_framework()
 	_test_summon()
 	_test_resurrect()
 	_test_slay()
+	_test_slay_with_cocoon()
 	_test_no_wound()
+	_test_spell_menu()
 
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -66,6 +72,57 @@ func _register_summonables(game: Game, player: int = 1) -> void:
 	})
 
 
+func _test_spell_menu() -> void:
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	var hud: Hud = scene.get_node("UI/Hud")
+	for spell in ["Призыв: Шахтёр", "Воскрешение: Страж", "Уничтожить фигуру"]:
+		var game := _make_game()
+		_register_summonables(game)
+		game.essence[1] = 4
+		var caster := _necro(game)
+		caster.activated = false
+		grid.game = game
+		grid.board = game.board
+		var destination := Vector2i(1, 0)
+		var enemy := game.add_unit(2, Vector2i(2, 0)).configure("pawn", 2, 0, 0)
+		var fallen := Unit.new(1, Vector2i(-1, 0))
+		fallen.name_ru = "Страж"
+		game.graveyard.append(fallen)
+		grid.select_unit(caster)
+		hud._btn_action.pressed.emit()
+		var menu := hud.get_node_or_null("SpellMenu") as PopupMenu
+		_check("открылось меню Некроманта", menu != null and menu.visible)
+		if menu == null:
+			break
+		var option := -1
+		for i in menu.item_count:
+			if menu.get_item_text(i).begins_with(spell):
+				option = i
+				break
+		_check("доступно: %s" % spell, option != -1 and not menu.is_item_disabled(option))
+		if option == -1:
+			continue
+		menu.id_pressed.emit(menu.get_item_id(option))
+		menu.hide()
+		grid._click(Vector2i(4, 0))
+		_check("ошибка выбора цели не расходует эссенцию и действие",
+			game.essence_of(1) == 4 and not caster.acted)
+		if spell == "Уничтожить фигуру":
+			grid._click(enemy.coord)
+			_check("уничтожение через меню", not game.units.has(enemy) and game.essence_of(1) == 0)
+		else:
+			grid._click(destination)
+			var created := game.unit_at(destination)
+			_check("фигура размещена через меню", created != null and game.essence_of(1) == 2)
+			if spell == "Воскрешение: Страж":
+				_check("воскрешена выбранная фигура и она ранена",
+					created == fallen and fallen.wounded)
+		_check("успешное заклинание тратит действие", caster.acted)
+	scene.queue_free()
+
+
 ## Убить victim боевой атакой attacker-а: переключаем ход на его владельца.
 func _combat_kill(game: Game, attacker: Unit, victim: Unit) -> void:
 	victim.wounded = true
@@ -108,6 +165,32 @@ func _test_framework() -> void:
 	var necro4 := _necro(game4)
 	necro4.activated = false
 	_check("неактивированная не действует", game4.can_act(necro4)["ok"] == false)
+
+
+func _test_slay_with_cocoon() -> void:
+	var game := _make_game()
+	game.factions[2] = "infected"
+	var caster := _necro(game)
+	game.essence[1] = 4
+	var target := game.add_unit(2, Vector2i(1, 0)).configure("commander", 3, 2, 1)
+	target.name_ru = "Морфлинг"
+	target.unit_id = "morphling"
+	target.with_ability("test_passive")
+	target.wounded = true
+	game.add_flag(2, Vector2i(3, 0))
+	var cocoon_cell := Vector2i(2, 0)
+	game.current_player = 2
+	_check("кокон выставлен рядом с целью", game.place_cocoon(2, cocoon_cell)["ok"])
+	game.current_player = 1
+	var result := game.slay(caster, target)
+	var replica := game.unit_at(cocoon_cell)
+	_check("оригинал уничтожен и в кладбище", result["ok"] and game.graveyard.has(target) and not game.units.has(target))
+	_check("на месте кокона новая здоровая фигура", replica != null and replica != target and not replica.wounded)
+	_check("копия сохраняет свойства фигуры", replica != null and replica.owner == 2 and replica.unit_id == "morphling"
+		and replica.damage == 2 and replica.armor == 1 and replica.abilities.has("test_passive"))
+	_check("флаг сохранился, кокон потрачен", game.has_flag(Vector2i(3, 0)) and game.cocoon.is_empty())
+	_check("Нежить получила очко и потратила 4 эссенции", game.scores[1] == 1 and game.essence_of(1) == 0)
+	_check("Некромант потратил действие", caster.acted)
 
 
 func _test_summon() -> void:
