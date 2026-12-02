@@ -74,6 +74,7 @@ var _spell_activation_pending := false
 var _defense_reply_id := 0
 var _seen_defense_id := 0
 var _defense_deadline_ms := -1
+var _map_flag_cells: Array[Vector2i] = []
 
 
 func _ready() -> void:
@@ -101,10 +102,12 @@ func _setup_local() -> void:
 	_place_demo_units()
 
 
-## Онлайн-партия (NET-001): карту рисуем локально, фигуры и ход — с сервера.
+## Онлайн-партия (NET-001): исходная карта локальная, объекты и ход — с сервера.
 func _setup_network() -> void:
 	board.load_map(MatchSetup.MAP_PATH)
+	_map_flag_cells = MatchSetup.flags(board)
 	client = GameConfig.client
+	_sync_network_flags()
 	_seen_defense_id = int(network_defense().get("id", 0))
 	_sync_network_defense_clock(network_defense())
 	client.message_received.connect(_on_network_message)
@@ -522,7 +525,7 @@ func _finish_attack() -> void:
 	status.emit(text)
 
 
-## Сетевой клик: пустая клетка — движение, фигура соперника — атака.
+## Сетевой клик: пустая клетка — движение, занятая цель — атака.
 func _network_click(coord: Vector2i) -> void:
 	if int(client.state.get("winner", 0)) > 0:
 		return
@@ -546,12 +549,12 @@ func _network_click(coord: Vector2i) -> void:
 		if can_open_network_spells():
 			status.emit("Выбран Некромант. Нажмите «Действие», чтобы выбрать заклинание.")
 		else:
-			status.emit("Выбрана фигура. Пустая клетка — движение, фигура соперника — атака.")
+			status.emit("Выбрана фигура. Пустая клетка — движение, вражеская цель — атака.")
 		queue_redraw()
 		return
 	if board.has_cell(_net_selected):
 		var from := [_net_selected.x, _net_selected.y]
-		if clicked.is_empty() and not has_cocoon_at(coord):
+		if clicked.is_empty() and not has_cocoon_at(coord) and board.terrain_at(coord) != Board.TERRAIN_FLAG:
 			client.intent("move", {"from": from, "to": [coord.x, coord.y]})
 			status.emit("Передвижение отправлено серверу.")
 		else:
@@ -560,6 +563,16 @@ func _network_click(coord: Vector2i) -> void:
 		_clear_selection()
 		return
 	status.emit("Клетка (%d, %d) · %s" % [coord.x, coord.y, terrain_name(board.terrain_at(coord))])
+
+
+func _sync_network_flags() -> void:
+	if not client.state.has("flags"):
+		return
+	var active := {}
+	for coord in client.state["flags"]:
+		active[Vector2i(int(coord[0]), int(coord[1]))] = true
+	for cell in _map_flag_cells:
+		board.set_terrain(cell, Board.TERRAIN_FLAG if active.has(cell) else Board.TERRAIN_GRASS)
 
 
 func _network_unit_at(coord: Vector2i) -> Dictionary:
@@ -642,7 +655,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "explosion"]:
+			if result.get("kind") in ["spell", "cocoon", "explosion", "flag"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -664,6 +677,7 @@ func _on_network_message(message: Dictionary) -> void:
 				network_selection_changed.emit()
 			status.emit(str(message.get("reason", "Сервер отклонил действие.")))
 		"state":
+			_sync_network_flags()
 			if has_hover:
 				tile_hovered_changed.emit(hovered, true)
 			if action_mode == "cocoon" and not cocoon_control().get("ok", false):

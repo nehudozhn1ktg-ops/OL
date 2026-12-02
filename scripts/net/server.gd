@@ -284,18 +284,30 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
 		return
 	var cocoon_target := game.has_cocoon(target)
-	if defender == null and not cocoon_target:
+	var flag_target := game.has_flag(target)
+	if defender == null and not cocoon_target and not flag_target:
 		_send(p, {"type": "rejected", "reason": "нет цели на этой клетке"})
 		return
 	# Клик по цели может активировать фигуру. Проверяем цель до расхода активации.
 	var activate_on_attack := bool(payload.get("activate", false)) and not attacker.activated
-	var verdict := (game.can_attack_cocoon(attacker, target, not activate_on_attack) if cocoon_target
-		else game.can_attack(attacker, defender, 0, not activate_on_attack))
+	var verdict: Dictionary
+	if flag_target:
+		verdict = game.can_attack_flag(attacker, target, not activate_on_attack)
+	elif cocoon_target:
+		verdict = game.can_attack_cocoon(attacker, target, not activate_on_attack)
+	else:
+		verdict = game.can_attack(attacker, defender, 0, not activate_on_attack)
 	if not verdict["ok"]:
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
 		return
 	if activate_on_attack and not game.activate(attacker):
 		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
+		return
+	if flag_target:
+		var outcome := game.attack_flag(attacker, target)
+		outcome["kind"] = "flag"
+		_broadcast(token, {"type": "event", "payload": outcome})
+		_broadcast(token, {"type": "state", "payload": _state(token)})
 		return
 	if cocoon_target:
 		var outcome := game.attack_cocoon(attacker, target)
@@ -452,6 +464,9 @@ func _state(token: String) -> Dictionary:
 	for player in game.cocoon:
 		var coord: Vector2i = game.cocoon[player]
 		cocoons.append({"owner": int(player), "q": coord.x, "r": coord.y})
+	var flags: Array = []
+	for coord: Vector2i in game.flags:
+		flags.append([coord.x, coord.y])
 	var nature_energy := {}
 	if game.factions.get(game.current_player) == "elves" and game.winner == 0:
 		nature_energy = game.can_use_nature_energy(game.current_player)
@@ -467,6 +482,7 @@ func _state(token: String) -> Dictionary:
 		"urns": urns,
 		"units": units,
 		"cocoons": cocoons,
+		"flags": flags,
 	}
 	var current := game.current_player
 	if game.factions.get(current) == "infected" and game.winner == 0:

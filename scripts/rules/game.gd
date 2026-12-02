@@ -1533,17 +1533,19 @@ func flag_of(owner: int) -> Vector2i:
 
 ## Канон: флаг — препятствие с особым условием уничтожения, атакуется как
 ## обычная цель с соседней клетки, но только активированной фигурой.
-func can_attack_flag(attacker: Unit, coord: Vector2i) -> Dictionary:
+func can_attack_flag(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
 	if not flags.has(coord):
 		return {"ok": false, "reason": "здесь нет флага"}
 	if attacker.owner != current_player:
 		return {"ok": false, "reason": "сейчас ход другого игрока"}
-	if not attacker.activated:
+	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована: она может только двигаться"}
 	if not attacker.can_attack:
 		return {"ok": false, "reason": "эта фигура не может атаковать"}
 	if attacker.attacked:
 		return {"ok": false, "reason": "эта фигура уже атаковала"}
+	if attacker.acted and not attacker.abilities.has("heart_of_elements"):
+		return {"ok": false, "reason": "эта фигура уже потратила действие"}
 	if flag_owner(coord) == attacker.owner:
 		return {"ok": false, "reason": "свой флаг не атакуют"}
 	if board.distance(attacker.coord, coord) != 1:
