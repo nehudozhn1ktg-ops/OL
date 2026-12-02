@@ -220,7 +220,11 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 		return
 	match action:
 		"end_turn":
+			var artifact_players := game.artifact_effects.size()
 			game.end_turn()
+			if artifact_players < game.artifact_effects.size():
+				_broadcast(token, {"type": "event", "payload": {"kind": "artifact",
+					"reason": "Рассвет пятого раунда. Эффект Артефакта доступен всем."}})
 			_broadcast(token, {"type": "state", "payload": _state(token)})
 		"activate":
 			_activate(p, token, game, payload)
@@ -304,13 +308,16 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		return
 	var cocoon_target := game.has_cocoon(target)
 	var flag_target := game.has_flag(target)
-	if defender == null and not cocoon_target and not flag_target:
+	var artifact_target := game.board.has_artifact(target)
+	if defender == null and not cocoon_target and not flag_target and not artifact_target:
 		_send(p, {"type": "rejected", "reason": "нет цели на этой клетке"})
 		return
 	# Клик по цели может активировать фигуру. Проверяем цель до расхода активации.
 	var activate_on_attack := bool(payload.get("activate", false)) and not attacker.activated
 	var verdict: Dictionary
-	if flag_target:
+	if artifact_target:
+		verdict = game.can_attack_artifact(attacker, target, not activate_on_attack)
+	elif flag_target:
 		verdict = game.can_attack_flag(attacker, target, not activate_on_attack)
 	elif cocoon_target:
 		verdict = game.can_attack_cocoon(attacker, target, not activate_on_attack)
@@ -321,6 +328,12 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		return
 	if activate_on_attack and not game.activate(attacker):
 		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
+		return
+	if artifact_target:
+		var outcome := game.attack_artifact(attacker, target)
+		outcome["kind"] = "artifact"
+		_broadcast(token, {"type": "event", "payload": outcome})
+		_broadcast(token, {"type": "state", "payload": _state(token)})
 		return
 	if flag_target:
 		var outcome := game.attack_flag(attacker, target)
@@ -517,7 +530,11 @@ func _state(token: String) -> Dictionary:
 		"units": units,
 		"cocoons": cocoons,
 		"flags": flags,
+		"artifact_effects": game.artifact_effects.duplicate(),
 	}
+	if game.board.artifact_position != null:
+		var center: Vector2i = game.board.artifact_position
+		state["artifact"] = [center.x, center.y]
 	var current := game.current_player
 	if game.factions.get(current) == "infected" and game.winner == 0:
 		var control := game.can_use_cocoon(current)

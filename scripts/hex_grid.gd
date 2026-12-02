@@ -108,6 +108,7 @@ func _setup_network() -> void:
 	_map_flag_cells = MatchSetup.flags(board)
 	client = GameConfig.client
 	_sync_network_flags()
+	_sync_network_artifact()
 	_seen_defense_id = int(network_defense().get("id", 0))
 	_sync_network_defense_clock(network_defense())
 	client.message_received.connect(_on_network_message)
@@ -257,6 +258,11 @@ func _draw() -> void:
 			draw_colored_polygon(_hex_corners(center), _fill_color(coord))
 		if legal_cells.has(coord):
 			draw_colored_polygon(_hex_corners(center), Color(1.0, 1.0, 1.0, 0.28))
+		if board.has_artifact(coord):
+			_draw_artifact(center)
+			if client == null and selected_unit != null and action_mode == "attack":
+				if game.can_attack_artifact(selected_unit, coord)["ok"]:
+					_draw_outline(coord, COLOR_ATTACK, 3.0)
 
 	if selected_unit != null and board.has_cell(selected_unit.coord):
 		_draw_outline(selected_unit.coord, COLOR_SELECTED, 3.0)
@@ -283,6 +289,19 @@ func _draw() -> void:
 				_draw_outline(coord, COLOR_ATTACK, 3.0)
 		for unit in game.units:
 			_draw_unit(unit)
+
+
+func _draw_artifact(center: Vector2) -> void:
+	var points := PackedVector2Array([
+		center + Vector2(0.0, -0.52) * hex_size,
+		center + Vector2(0.34, 0.0) * hex_size,
+		center + Vector2(0.0, 0.52) * hex_size,
+		center + Vector2(-0.34, 0.0) * hex_size,
+	])
+	draw_colored_polygon(points, Color("#6545a7"))
+	points.append(points[0])
+	draw_polyline(points, Color("#f2cf75"), 3.0, true)
+	draw_circle(center, hex_size * 0.12, Color("#f2cf75"))
 
 
 func _draw_cocoon(coord: Vector2i, owner: int) -> void:
@@ -638,7 +657,8 @@ func _network_click(coord: Vector2i) -> void:
 		return
 	if board.has_cell(_net_selected):
 		var from := [_net_selected.x, _net_selected.y]
-		if clicked.is_empty() and not has_cocoon_at(coord) and board.terrain_at(coord) != Board.TERRAIN_FLAG:
+		if clicked.is_empty() and not has_cocoon_at(coord) and not board.has_artifact(coord) \
+				and board.terrain_at(coord) != Board.TERRAIN_FLAG:
 			client.intent("move", {"from": from, "to": [coord.x, coord.y]})
 			status.emit("Передвижение отправлено серверу.")
 		else:
@@ -657,6 +677,14 @@ func _sync_network_flags() -> void:
 		active[Vector2i(int(coord[0]), int(coord[1]))] = true
 	for cell in _map_flag_cells:
 		board.set_terrain(cell, Board.TERRAIN_FLAG if active.has(cell) else Board.TERRAIN_GRASS)
+
+
+func _sync_network_artifact() -> void:
+	if not client.state.has("artifact_effects"):
+		return
+	var position_on_board = client.state.get("artifact")
+	board.artifact_position = null if position_on_board == null else Vector2i(
+		int(position_on_board[0]), int(position_on_board[1]))
 
 
 func _network_unit_at(coord: Vector2i) -> Dictionary:
@@ -740,7 +768,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle"]:
+			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -763,6 +791,7 @@ func _on_network_message(message: Dictionary) -> void:
 			status.emit(str(message.get("reason", "Сервер отклонил действие.")))
 		"state":
 			_sync_network_flags()
+			_sync_network_artifact()
 			if has_hover:
 				tile_hovered_changed.emit(hovered, true)
 			if action_mode == "cocoon" and not cocoon_control().get("ok", false):
@@ -836,6 +865,13 @@ func _click(coord: Vector2i) -> void:
 	if selected_unit != null and action_mode == "attack" and game.has_cocoon(coord):
 		var result := game.attack_cocoon(selected_unit, coord)
 		if result["destroyed"]:
+			_clear_selection()
+		status.emit(result["reason"])
+		return
+
+	if selected_unit != null and action_mode == "attack" and board.has_artifact(coord):
+		var result := game.attack_artifact(selected_unit, coord)
+		if result["roll"] > 0:
 			_clear_selection()
 		status.emit(result["reason"])
 		return
@@ -1063,6 +1099,8 @@ func end_turn() -> void:
 	if pending_defense:
 		status.emit("Дождитесь ответа защитника.")
 		return
+	var artifact_players := game.artifact_effects.size()
 	game.end_turn()
 	_clear_selection()
-	status.emit("Ход передан игроку %d (раунд %d)" % [game.current_player, game.round_number])
+	var note := " Эффект Артефакта доступен всем." if artifact_players < game.artifact_effects.size() else ""
+	status.emit("Ход передан игроку %d (раунд %d).%s" % [game.current_player, game.round_number, note])

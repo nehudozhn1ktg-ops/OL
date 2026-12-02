@@ -679,6 +679,9 @@ func _figure_lines(unit: Unit) -> Array[String]:
 
 
 func _tile_lines(coord: Vector2i) -> Array[String]:
+	if grid.board.has_artifact(coord):
+		return ["Артефакт", "Атакуется с первой ночи. Для захвата нужна 4, королю достаточно 3.",
+			"Если Артефакт останется на поле к пятому раунду, эффект получат все."]
 	if grid.has_cocoon_at(coord):
 		return ["Кокон Заражённых", "Занимает клетку. Уничтожается атакой с соседней клетки."]
 	var terrain := grid.board.terrain_at(coord)

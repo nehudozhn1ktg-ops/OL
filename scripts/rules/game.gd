@@ -99,6 +99,7 @@ var fusion_defs: Dictionary = {}
 ## Отложенная атака (двухфазный бой, ADR-015): объявление → (ответ защитника) → бросок.
 ## Ключи: attacker, defender, extra_damage, min_attack. Пусто — атаки не объявлено.
 var pending_attack: Dictionary = {}
+var artifact_effects: Array[int] = []
 var _acting_unit: Unit
 var _removed_activations: Dictionary = {}
 
@@ -129,6 +130,7 @@ func setup(board_: Board, dice_: Dice = null, player_count_: int = 2) -> void:
 	summon_defs.clear()
 	fusion_defs.clear()
 	pending_attack.clear()
+	artifact_effects.clear()
 	winner = 0
 	begin_turn()
 
@@ -585,7 +587,7 @@ func pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
 
 # --- Бой --------------------------------------------------------------------
 
-func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0, require_activation: bool = true) -> Dictionary:
+func _can_spend_attack(attacker: Unit, require_activation: bool) -> Dictionary:
 	var turn := _can_use_unit(attacker)
 	if not turn["ok"]:
 		return turn
@@ -597,6 +599,13 @@ func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0, require_ac
 		return {"ok": false, "reason": "эта фигура уже атаковала"}
 	if attacker.acted and not attacker.abilities.has("heart_of_elements"):
 		return {"ok": false, "reason": "фигура уже потратила действие (атака или действие)"}
+	return {"ok": true, "reason": ""}
+
+
+func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0, require_activation: bool = true) -> Dictionary:
+	var verdict := _can_spend_attack(attacker, require_activation)
+	if not verdict["ok"]:
+		return verdict
 	if attacker.owner == defender.owner:
 		return {"ok": false, "reason": "своих не атакуют"}
 	var reach: int = attack_range(attacker)
@@ -1075,7 +1084,7 @@ func can_place_barricade(player: int, coord: Vector2i) -> Dictionary:
 	if board.is_water(coord):
 		return {"ok": false, "reason": "на воду баррикаду ставить нельзя"}
 	var terrain: int = board.terrain_at(coord)
-	if terrain == Board.TERRAIN_FLAG or terrain == Board.TERRAIN_BARRICADE or has_cocoon(coord):
+	if terrain == Board.TERRAIN_FLAG or terrain == Board.TERRAIN_BARRICADE or has_cocoon(coord) or board.has_artifact(coord):
 		return {"ok": false, "reason": "клетка занята препятствием"}
 	if unit_at(coord) != null:
 		return {"ok": false, "reason": "клетка занята фигурой"}
@@ -1629,6 +1638,48 @@ func _remove_flag_of(owner_id: int) -> void:
 			return
 
 
+func has_artifact_effect(player: int) -> bool:
+	return artifact_effects.has(player)
+
+
+func can_attack_artifact(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
+	if not board.has_artifact(coord):
+		return {"ok": false, "reason": "здесь нет Артефакта"}
+	if round_number < 2:
+		return {"ok": false, "reason": "Артефакт можно атаковать с первой ночи"}
+	if round_number >= 5:
+		return {"ok": false, "reason": "Артефакт уже сработал"}
+	var verdict := _can_spend_attack(attacker, require_activation)
+	if not verdict["ok"]:
+		return verdict
+	var distance := board.distance(attacker.coord, coord)
+	if distance < 1 or distance > attack_range(attacker):
+		return {"ok": false, "reason": "Артефакт вне дальности атаки"}
+	return {"ok": true, "reason": ""}
+
+
+func attack_artifact(attacker: Unit, coord: Vector2i) -> Dictionary:
+	var verdict := can_attack_artifact(attacker, coord)
+	if not verdict["ok"]:
+		return {"destroyed": false, "roll": 0, "reason": verdict["reason"]}
+	attacker.attacked = true
+	var roll := dice.d4()
+	var need := 3 if attacker.is_king() else 4
+	if roll < need:
+		return {"destroyed": false, "roll": roll, "reason": "Бросок %d. Артефакт устоял (нужно %d)." % [roll, need]}
+	board.artifact_position = null
+	artifact_effects.append(attacker.owner)
+	return {"destroyed": true, "roll": roll, "reason": "Бросок %d. Игрок %d захватил Артефакт." % [roll, attacker.owner]}
+
+
+func _release_artifact() -> void:
+	if board.artifact_position == null or round_number != 5 or not is_day:
+		return
+	board.artifact_position = null
+	for player in range(1, player_count + 1):
+		artifact_effects.append(player)
+
+
 # --- Очки и ход -------------------------------------------------------------
 
 ## +1 за каждую свою фигуру на ключевой точке.
@@ -1682,6 +1733,7 @@ func end_turn() -> void:
 		turn_number += 1
 		round_number += 1
 		is_day = not is_day
+		_release_artifact()
 	begin_turn()
 
 

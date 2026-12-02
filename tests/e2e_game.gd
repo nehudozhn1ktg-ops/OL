@@ -185,6 +185,7 @@ func _test_attack_from_game_scene(server: GameServer, clients: Array[GameClient]
 		same_result and hint.text.begins_with("Атака: урон"))
 	_test_flag_from_game_scene(server, clients, token, scenes)
 	_test_castling_from_game_scene(server, clients, token, scenes)
+	_test_artifact_capture_and_release(server, clients, token, scenes)
 	for scene in scenes:
 		scene.free()
 
@@ -202,7 +203,7 @@ func _test_flag_from_game_scene(server: GameServer, clients: Array[GameClient], 
 	var pawn: Unit
 	var king: Unit
 	for unit in game.units:
-		if unit.owner != 1 or not unit.can_attack or unit.attacked:
+		if unit.owner != 1 or not unit.can_attack:
 			continue
 		if unit.is_king():
 			king = unit
@@ -380,3 +381,89 @@ func _test_castling_from_game_scene(server: GameServer, clients: Array[GameClien
 	_check("истечение времени проводит удар по исходной цели без обмена",
 		defender.wounded and defender.coord == cells[0] and replacement.coord == cells[1]
 		and game.pending_defender() == null and clients[2].events.back().get("defense_timed_out", false))
+
+
+func _test_artifact_capture_and_release(server: GameServer, clients: Array[GameClient], token: String,
+		scenes: Array[Node]) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var center := Vector2i(0, 6)
+	var blocked := true
+	for scene in scenes:
+		var grid: HexGrid = scene.get_node("HexGrid")
+		blocked = blocked and grid.board.has_artifact(center) and not grid.board.is_passable(center)
+	_check("Артефакт перекрывает центральную клетку на четырёх экранах", blocked)
+
+	var archer: Unit
+	for unit in game.units:
+		if unit.owner == 4 and unit.range >= 2 and unit.can_attack:
+			archer = unit
+			break
+	var attack_cell: Variant = null
+	for cell in game.board.within_radius(center, 2):
+		if game.board.distance(center, cell) == 2 and game.board.is_passable(cell) and game.unit_at(cell) == null:
+			attack_cell = cell
+			break
+	_check("для Артефакта подготовлен стрелок на дистанции двух клеток", archer != null and attack_cell != null)
+	if archer == null or attack_cell == null:
+		return
+	archer.coord = attack_cell
+	game.current_player = 4
+	game.round_number = 1
+	game.is_day = true
+	game.begin_turn()
+	game.dice.forced_rolls.clear()
+	game.dice.force([4])
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+	var attack_grid: HexGrid = scenes[3].get_node("HexGrid")
+	var hint: Label = scenes[3].get_node("UI/Hint")
+	attack_grid._click(archer.coord)
+	attack_grid._click(center)
+	_pump(server, clients, 150)
+	_check("до первой ночи состояние, бросок и активация сохраняются",
+		hint.text.contains("с первой ночи") and game.dice.forced_rolls == [4] and not archer.activated)
+
+	game.round_number = 2
+	game.is_day = false
+	attack_grid._click(archer.coord)
+	attack_grid._click(center)
+	_pump(server, clients, 150)
+	var claimed := true
+	for i in clients.size():
+		var grid: HexGrid = scenes[i].get_node("HexGrid")
+		claimed = claimed and not grid.board.has_artifact(center) and grid.board.terrain_at(center) == Board.TERRAIN_FORT
+		var recipients: Array = clients[i].state.get("artifact_effects", [])
+		claimed = claimed and recipients.size() == 1 and int(recipients[0]) == 4
+	_check("четыре клиента видят ранний захват с двух клеток и получателя эффекта", claimed, hint.text)
+
+	game.current_player = 4
+	game.round_number = 4
+	game.is_day = false
+	clients[3].intent("end_turn")
+	_pump(server, clients, 150)
+	var synced := true
+	for i in clients.size():
+		var grid: HexGrid = scenes[i].get_node("HexGrid")
+		synced = synced and not grid.board.has_artifact(center) and grid.board.is_passable(center)
+		synced = synced and grid.board.terrain_at(center) == Board.TERRAIN_FORT
+		var recipients: Array = clients[i].state.get("artifact_effects", [])
+		synced = synced and recipients.map(func(value): return int(value)) == [4]
+	_check("после раннего захвата эффект к пятому раунду остался у захватившего", synced, hint.text)
+
+	# Независимый исход: никто не захватил Артефакт к началу пятого раунда.
+	game.board.artifact_position = center
+	game.artifact_effects.clear()
+	game.current_player = 4
+	game.round_number = 4
+	game.is_day = false
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+	clients[3].intent("end_turn")
+	_pump(server, clients, 150)
+	synced = true
+	for i in clients.size():
+		var grid: HexGrid = scenes[i].get_node("HexGrid")
+		var recipients: Array = clients[i].state.get("artifact_effects", [])
+		synced = synced and not grid.board.has_artifact(center) and grid.board.terrain_at(center) == Board.TERRAIN_FORT
+		synced = synced and recipients.map(func(value): return int(value)) == [1, 2, 3, 4]
+	_check("нетронутый Артефакт уходит на рассвете и усиливает всех", synced)
