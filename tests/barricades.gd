@@ -9,7 +9,12 @@ var checks: int = 0
 
 
 func _init() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
 	_test_barricades()
+	_test_button()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
@@ -57,3 +62,40 @@ func _test_barricades() -> void:
 	var av := game.attack_barricade(attacker, cell)
 	_check("баррикада разрушена атакой", av["destroyed"])
 	_check("террейн снова трава", game.board.terrain_at(cell) == Board.TERRAIN_GRASS)
+	_check("разрушение не возвращает фишку", game.barricades_of(1) == 3)
+	game.end_turn()
+	var before := game.barricades_of(1)
+	_check("чужой ход не тратит баррикаду", not game.place_barricade(1, cell)["ok"] and game.barricades_of(1) == before)
+	game.end_turn()
+	for coord in [Vector2i(-1, 0), Vector2i(0, -1), Vector2i(-1, 1)]:
+		_check("можно потратить одну из оставшихся фишек", game.place_barricade(1, coord)["ok"])
+	_check("пятую баррикаду поставить нельзя", game.barricades_of(1) == 0 and not game.place_barricade(1, cell)["ok"])
+
+
+func _test_button() -> void:
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	var hud: Hud = scene.get_node("UI/Hud")
+	var game := _make_game()
+	game.factions[1] = "people"
+	game.start_barricades(1)
+	game.add_unit(1, Vector2i.ZERO)
+	var enemy := game.add_unit(2, Vector2i(0, 1))
+	grid.game = game
+	grid.board = game.board
+	var button := hud.get_node_or_null("Barricade") as Button
+	_check("на поле есть кнопка баррикады", button != null)
+	if button != null:
+		var cell := Vector2i(1, 0)
+		button.pressed.emit()
+		_check("поле подсветило подходящую клетку", grid.legal_cells.has(cell))
+		grid._click(cell)
+		_check("клик выставил баррикаду", game.board.terrain_at(cell) == Board.TERRAIN_BARRICADE)
+		_check("баррикада блокирует ход", not game.can_move(game.units[0], cell)["ok"])
+		grid.end_turn()
+		grid.select_unit(enemy)
+		grid.choose_action("attack")
+		grid._click(cell)
+		_check("атака убрала баррикаду", game.board.terrain_at(cell) == Board.TERRAIN_GRASS and enemy.attacked)
+	scene.queue_free()

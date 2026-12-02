@@ -102,6 +102,10 @@ func _setup_network() -> void:
 func _process(_delta: float) -> void:
 	if client != null:
 		client.poll()
+		for edit in client.state.get("barricade_terrain", []):
+			board.set_terrain(Vector2i(int(edit[0]), int(edit[1])), int(edit[2]))
+		if action_mode == "barricade" and not barricade_control().get("ok", false):
+			_clear_selection()
 		queue_redraw()
 
 
@@ -240,6 +244,10 @@ func _draw() -> void:
 			draw_texture_rect(texture, _hex_rect(center), false)
 		else:
 			draw_colored_polygon(_hex_corners(center), _fill_color(coord))
+		if board.terrain_at(coord) == Board.TERRAIN_BARRICADE:
+			for offset in [-0.2, 0.0, 0.2]:
+				draw_line(center + hex_size * Vector2(-0.46, offset - 0.1),
+					center + hex_size * Vector2(0.46, offset + 0.1), Color("#d9a475"), 3.0, true)
 		if legal_cells.has(coord):
 			draw_colored_polygon(_hex_corners(center), Color(1.0, 1.0, 1.0, 0.28))
 
@@ -415,6 +423,9 @@ func _finish_attack() -> void:
 
 ## Сетевой клик: выбрать свою фигуру, затем клик по клетке — сходить.
 func _network_click(coord: Vector2i) -> void:
+	if action_mode == "barricade":
+		_place_selected_barricade(coord)
+		return
 	for u in client.state.get("units", []):
 		if int(u.get("owner", 0)) == client.seat and int(u["q"]) == coord.x and int(u["r"]) == coord.y:
 			_net_selected = coord
@@ -422,7 +433,11 @@ func _network_click(coord: Vector2i) -> void:
 			queue_redraw()
 			return
 	if board.has_cell(_net_selected):
-		client.intent("move", {"from": [_net_selected.x, _net_selected.y], "to": [coord.x, coord.y]})
+		var from := [_net_selected.x, _net_selected.y]
+		if board.terrain_at(coord) == Board.TERRAIN_BARRICADE:
+			client.intent("attack", {"from": from, "target": [coord.x, coord.y], "activate": true})
+		else:
+			client.intent("move", {"from": from, "to": [coord.x, coord.y]})
 		_net_selected = Vector2i(-999999, -999999)
 		status.emit("Ход отправлен серверу.")
 		queue_redraw()
@@ -435,6 +450,9 @@ func _click(coord: Vector2i) -> void:
 		return
 	if client != null:
 		_network_click(coord)
+		return
+	if action_mode == "barricade":
+		_place_selected_barricade(coord)
 		return
 
 	var clicked := game.unit_at(coord)
@@ -459,6 +477,13 @@ func _click(coord: Vector2i) -> void:
 			queue_redraw()
 			return
 		_finish_attack()
+		return
+
+	if selected_unit != null and action_mode == "attack" and board.terrain_at(coord) == Board.TERRAIN_BARRICADE:
+		var result := game.attack_barricade(selected_unit, coord)
+		if result["destroyed"]:
+			_clear_selection()
+		status.emit(result["reason"])
 		return
 
 	if selected_unit != null and game.has_flag(coord) and game.flag_owner(coord) != game.current_player:
@@ -600,9 +625,58 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 ## Передать ход: пробел или кнопка «Конец хода» в HUD (на мобильных пробела нет).
+func barricade_control() -> Dictionary:
+	if client != null:
+		if int(client.state.get("current_player", 0)) != client.seat:
+			return {}
+		return client.state.get("barricade_control", {})
+	if game == null or game.winner != 0 or game.factions.get(game.current_player) != "people":
+		return {}
+	var control := game.can_use_barricade(game.current_player)
+	control["remaining"] = game.barricades_of(game.current_player)
+	return control
+
+
+func choose_barricade_placement() -> void:
+	var control := barricade_control()
+	if not control.get("ok", false):
+		return
+	var targets: Array[Vector2i] = []
+	if client != null:
+		for coord in control.get("targets", []):
+			targets.append(Vector2i(int(coord[0]), int(coord[1])))
+	else:
+		targets = game.barricade_placements(game.current_player)
+	if targets.is_empty():
+		status.emit("Рядом со своими фигурами нет свободной клетки для баррикады.")
+		return
+	_clear_selection()
+	_net_selected = Vector2i(-999999, -999999)
+	action_mode = "barricade"
+	legal_cells = targets
+	status.emit("Выберите подсвеченную клетку для баррикады.")
+	queue_redraw()
+
+
+func _place_selected_barricade(coord: Vector2i) -> void:
+	if not legal_cells.has(coord):
+		status.emit("Поставьте баррикаду на подсвеченную клетку.")
+		return
+	if client != null:
+		client.intent("place_barricade", {"target": [coord.x, coord.y]})
+		_clear_selection()
+		status.emit("Постановка баррикады отправлена серверу.")
+	else:
+		var result := game.place_barricade(game.current_player, coord)
+		if result["ok"]:
+			_clear_selection()
+		status.emit(result["reason"])
+
+
 func end_turn() -> void:
 	if client != null:
 		client.intent("end_turn")
+		_clear_selection()
 		_net_selected = Vector2i(-999999, -999999)
 		status.emit("Ход передан (ждём сервер).")
 		queue_redraw()

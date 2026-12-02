@@ -218,6 +218,13 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_move(p, token, game, payload)
 		"attack":
 			_attack(p, token, game, payload)
+		"place_barricade":
+			var coord := _coord(payload.get("target"))
+			var result := game.place_barricade(int(p["player"]), coord)
+			if not result["ok"]:
+				_send(p, {"type": "rejected", "reason": result["reason"]})
+				return
+			_broadcast(token, {"type": "state", "payload": _state(token)})
 		_:
 			_send(p, {"type": "rejected", "reason": "действие не поддерживается"})
 
@@ -249,9 +256,13 @@ func _move(p: Dictionary, token: String, game: Game, payload: Dictionary) -> voi
 
 func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
 	var attacker := game.unit_at(_coord(payload.get("from")))
-	var defender := game.unit_at(_coord(payload.get("target")))
+	var target := _coord(payload.get("target"))
+	var defender := game.unit_at(target)
 	if attacker == null:
 		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
+		return
+	if game.board.terrain_at(target) == Board.TERRAIN_BARRICADE:
+		_attack_barricade(p, token, game, attacker, target, bool(payload.get("activate", false)))
 		return
 	if defender == null:
 		_send(p, {"type": "rejected", "reason": "нет цели на этой клетке"})
@@ -265,10 +276,32 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
+func _attack_barricade(p: Dictionary, token: String, game: Game, attacker: Unit,
+		target: Vector2i, activate: bool) -> void:
+	var activate_on_attack := activate and not attacker.activated
+	var verdict := game.can_attack_barricade(attacker, target, not activate_on_attack)
+	if not verdict["ok"]:
+		_send(p, {"type": "rejected", "reason": verdict["reason"]})
+		return
+	if activate_on_attack and not game.activate(attacker):
+		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
+		return
+	var result := game.attack_barricade(attacker, target)
+	_broadcast(token, {"type": "event", "payload": {"kind": "barricade", "reason": result["reason"]}})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
 func _coord(v) -> Vector2i:
-	if v is Array and v.size() >= 2:
-		return Vector2i(int(v[0]), int(v[1]))
-	return Vector2i(-999999, -999999)
+	const OUTSIDE := Vector2i(-999999, -999999)
+	if not v is Array or v.size() < 2:
+		return OUTSIDE
+	for component in [v[0], v[1]]:
+		if not (component is int or component is float):
+			return OUTSIDE
+		var number := float(component)
+		if not is_finite(number) or absf(number) > 2147483647.0 or number != floorf(number):
+			return OUTSIDE
+	return Vector2i(int(v[0]), int(v[1]))
 
 
 ## Компактное состояние матча для рассылки клиентам.
@@ -278,6 +311,18 @@ func _state(token: String) -> Dictionary:
 	for u in game.units:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
 			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved})
+	var terrain_changes: Array = []
+	for coord in game.barricade_edits:
+		terrain_changes.append([coord.x, coord.y, game.board.terrain_at(coord)])
+	var controls := {}
+	var player := game.current_player
+	if game.factions.get(player) == "people" and game.winner == 0:
+		controls = game.can_use_barricade(player)
+		controls["remaining"] = game.barricades_of(player)
+		var cells: Array = []
+		for coord in game.barricade_placements(player):
+			cells.append([coord.x, coord.y])
+		controls["targets"] = cells
 	return {
 		"current_player": game.current_player,
 		"turn_number": game.turn_number,
@@ -286,6 +331,8 @@ func _state(token: String) -> Dictionary:
 		"winner": game.winner,
 		"scores": game.scores.duplicate(),
 		"units": units,
+		"barricade_terrain": terrain_changes,
+		"barricade_control": controls,
 	}
 
 

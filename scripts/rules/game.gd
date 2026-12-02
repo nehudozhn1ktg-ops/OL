@@ -84,6 +84,8 @@ var urn_active: Dictionary = {}
 var essence_before_urn: Dictionary = {}
 ## Баррикады людей: player -> остаток фишек (0–4).
 var barricades: Dictionary = {}
+## Клетки, которые изменились при постановке или разрушении баррикад.
+var barricade_edits: Dictionary = {}
 ## Кокон заражённых: player -> клетка кокона (возрождение первой погибшей).
 var cocoon: Dictionary = {}
 ## Магический щит Эфиральда: player -> остаток щитов (0–3).
@@ -119,6 +121,7 @@ func setup(board_: Board, dice_: Dice = null, player_count_: int = 2) -> void:
 	urn_active.clear()
 	essence_before_urn.clear()
 	barricades.clear()
+	barricade_edits.clear()
 	cocoon.clear()
 	shield.clear()
 	graveyard.clear()
@@ -950,9 +953,22 @@ func spend_barricade(player: int) -> bool:
 
 
 ## Поставить баррикаду на клетку, соседнюю со своей фигурой (патч 7).
-func can_place_barricade(player: int, coord: Vector2i) -> Dictionary:
+func can_use_barricade(player: int) -> Dictionary:
+	if factions.get(player) != "people":
+		return {"ok": false, "reason": "баррикады доступны только Ордену креста"}
+	if player != current_player:
+		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	if winner != 0 or not pending_attack.is_empty():
+		return {"ok": false, "reason": "сейчас нельзя поставить баррикаду"}
 	if barricades_of(player) < 1:
 		return {"ok": false, "reason": "нет фишек «баррикада»"}
+	return {"ok": true, "reason": ""}
+
+
+func can_place_barricade(player: int, coord: Vector2i) -> Dictionary:
+	var availability := can_use_barricade(player)
+	if not availability["ok"]:
+		return availability
 	if not board.has_cell(coord):
 		return {"ok": false, "reason": "клетка за пределами поля"}
 	if board.is_water(coord):
@@ -972,27 +988,41 @@ func can_place_barricade(player: int, coord: Vector2i) -> Dictionary:
 	return {"ok": true, "reason": ""}
 
 
+func barricade_placements(player: int) -> Array[Vector2i]:
+	var targets: Array[Vector2i] = []
+	if not can_use_barricade(player)["ok"]:
+		return targets
+	for unit in units_of(player):
+		for coord in board.neighbors(unit.coord):
+			if not targets.has(coord) and can_place_barricade(player, coord)["ok"]:
+				targets.append(coord)
+	return targets
+
+
 func place_barricade(player: int, coord: Vector2i) -> Dictionary:
 	var verdict := can_place_barricade(player, coord)
 	if not verdict["ok"]:
 		return verdict
 	spend_barricade(player)
 	board.set_terrain(coord, Board.TERRAIN_BARRICADE)
+	barricade_edits[coord] = true
 	return {"ok": true, "reason": "баррикада поставлена"}
 
 
 ## Баррикада уничтожается атакой любой силы (без броска и очков).
-func can_attack_barricade(attacker: Unit, coord: Vector2i) -> Dictionary:
+func can_attack_barricade(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
 	if board.terrain_at(coord) != Board.TERRAIN_BARRICADE:
 		return {"ok": false, "reason": "здесь нет баррикады"}
 	if attacker.owner != current_player:
 		return {"ok": false, "reason": "сейчас ход другого игрока"}
-	if not attacker.activated:
+	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована"}
 	if not attacker.can_attack:
 		return {"ok": false, "reason": "эта фигура не может атаковать"}
 	if attacker.attacked:
 		return {"ok": false, "reason": "эта фигура уже атаковала"}
+	if attacker.acted and not attacker.abilities.has("heart_of_elements"):
+		return {"ok": false, "reason": "эта фигура уже потратила действие"}
 	if board.distance(attacker.coord, coord) != 1:
 		return {"ok": false, "reason": "атака только по соседней клетке"}
 	return {"ok": true, "reason": ""}
@@ -1004,6 +1034,7 @@ func attack_barricade(attacker: Unit, coord: Vector2i) -> Dictionary:
 		return {"destroyed": false, "reason": verdict["reason"]}
 	attacker.attacked = true
 	board.set_terrain(coord, Board.TERRAIN_GRASS)
+	barricade_edits[coord] = true
 	return {"destroyed": true, "reason": "баррикада разрушена"}
 
 
