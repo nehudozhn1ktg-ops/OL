@@ -1,7 +1,7 @@
 extends SceneTree
 
 ## Кокон возрождения заражённых (патч 7): ставится рядом со своей фигурой, при
-## первой гибели фигура возрождается на его месте живой (без очка противнику).
+## первой гибели на его месте появляется здоровая копия. Противник получает очко.
 ## Уничтожается атакой любой силы.
 ## Запуск: godot --headless --path . --script res://tests/cocoon.gd
 
@@ -55,9 +55,11 @@ func _test_cocoon() -> void:
 	game.activate(attacker)
 	game.dice.force([4, 1])
 	var blow := game.attack(attacker, unit)
-	_check("фигура возродилась (не убита)",
-		blow.get("reborn", false) == true and blow.get("killed", false) == false)
-	_check("фигура на месте кокона", unit.coord == cocoon_cell)
-	_check("фигура не ранена после возрождения", unit.wounded == false)
+	var replica := game.unit_at(cocoon_cell)
+	_check("оригинал уничтожен и добавлен в кладбище",
+		blow.get("killed", false) and game.graveyard.has(unit) and not game.units.has(unit))
+	_check("на месте кокона новая здоровая копия",
+		blow.get("reborn", false) and replica != null and replica != unit and not replica.wounded)
 	_check("кокон израсходован", game.cocoon_of(1) == Vector2i(-999999, -999999))
-	_check("очков противнику за возрождение нет", game.scores[2] == 0)
+	_check("противник получил очко и обычную эссенцию за гибель",
+		game.scores[2] == 1 and game.essence_of(2) == Game.ESSENCE_PER_KILL)
