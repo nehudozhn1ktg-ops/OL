@@ -497,7 +497,8 @@ func _refresh_defense_countdown() -> void:
 	_btn_armor.disabled = not can_reply
 	_btn_skip_defense.disabled = not can_reply
 	if remaining >= 0:
-		_defend_title.text = "Ответ биомассой — %d с" % ceili(float(remaining) / 1000.0)
+		var title := "Защита от Взрыва" if grid.network_defense().get("kind") == "explosion" else "Ответ биомассой"
+		_defend_title.text = "%s — %d с" % [title, ceili(float(remaining) / 1000.0)]
 
 
 func _position_defend_panel(pos: Vector2) -> void:

@@ -126,6 +126,7 @@ func _test_defense(token: String, game: Game) -> void:
 		not clients[0].state.has("pending_defense") and clients[0].events.size() == event_count + 1)
 	_check("активация атакующего сохранилась", attacker.activated)
 	_test_vergil_counterattack(game, attacker)
+	_test_blast_defense(game, hud)
 	_test_timeout(token, game, defender, attack)
 	scene.queue_free()
 	GameConfig.online = false
@@ -156,6 +157,43 @@ func _test_vergil_counterattack(game: Game, attacker: Unit) -> void:
 			and not client.state.has("pending_defense"))))
 	attacker.wounded = false
 	game.units.erase(vergil)
+
+
+func _test_blast_defense(game: Game, hud: Hud) -> void:
+	_next_active_turn()
+	var from := Vector2i(-1, 0)
+	var target := Vector2i(-1, 1)
+	var cell := Vector2i(-2, 1)
+	for coord in [from, target, cell]:
+		game.board.set_terrain(coord, Board.TERRAIN_GRASS)
+	var bomber := game.add_unit(2, from).configure("commander", 3, 2, 2)
+	bomber.with_ability("explosion")
+	var victim := game.add_unit(1, target).configure("pawn", 2, 0, 1)
+	victim.wounded = true
+	game.current_player = 1
+	game.place_cocoon(1, cell)
+	game.current_player = 2
+	game.biomass[1] = 1
+	game.dice.force([4, 1, 4])
+	clients[1].intent("attack", {"from": [from.x, from.y], "target": [target.x, target.y], "activate": true})
+	_pump()
+	var primary: Dictionary = clients[0].state.get("pending_defense", {})
+	_press_defense(hud, "пропустить")
+	_pump()
+	var wave: Dictionary = clients[0].state.get("pending_defense", {})
+	_check("у копии отдельное окно защиты от Взрыва", wave.get("kind") == "explosion"
+		and int(wave.get("id", 0)) > int(primary.get("id", 0))
+		and hud._defend_title.text.begins_with("Защита от Взрыва"))
+	_press_defense(hud, "броня")
+	_pump()
+	var replica := game.unit_at(cell)
+	_check("после защиты копия уцелела, потрачена одна биомасса",
+		replica != null and not replica.wounded and game.biomass_of(1) == Game.BIOMASS_PER_LOSS)
+	_check("четыре клиента получили одинаковый итог Взрыва", clients.all(func(client: GameClient):
+		return (client.events.back().get("kind") == "explosion"
+			and int(client.events.back()["damage"]) == 6
+			and int(client.events.back()["defense"]) == 6
+			and not client.state.has("pending_defense"))))
 
 
 func _test_timeout(token: String, game: Game, defender: Unit, attack: Dictionary) -> void:

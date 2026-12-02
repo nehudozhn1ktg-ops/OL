@@ -307,9 +307,7 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		_send(p, {"type": "rejected", "reason": declaration["reason"]})
 		return
 	if game.can_defend_with_biomass(defender):
-		var room: Dictionary = rooms[token]
-		room["defense_id"] = int(room.get("defense_id", 0)) + 1
-		room["defense_deadline_ms"] = Time.get_ticks_msec() + DEFENSE_TIMEOUT_MS
+		_start_defense_window(token)
 		_broadcast(token, {"type": "state", "payload": _state(token)})
 	else:
 		_finish_network_attack(token, game)
@@ -353,10 +351,18 @@ func _expire_defense_waits() -> void:
 func _finish_network_attack(token: String, game: Game, timed_out: bool = false) -> void:
 	rooms[token].erase("defense_deadline_ms")
 	var blow := game.resolve_attack()
+	if game.pending_defender() != null:
+		_start_defense_window(token)
 	if timed_out:
 		blow["defense_timed_out"] = true
 	_broadcast(token, {"type": "event", "payload": blow})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _start_defense_window(token: String) -> void:
+	var room: Dictionary = rooms[token]
+	room["defense_id"] = int(room.get("defense_id", 0)) + 1
+	room["defense_deadline_ms"] = Time.get_ticks_msec() + DEFENSE_TIMEOUT_MS
 
 
 func _coord(v) -> Vector2i:
@@ -474,6 +480,7 @@ func _state(token: String) -> Dictionary:
 	var defender := game.pending_defender()
 	if defender != null:
 		state["pending_defense"] = {"id": rooms[token]["defense_id"], "player": defender.owner,
+			"kind": "explosion" if game.pending_attack.has("blast_damage") else "attack",
 			"target": [defender.coord.x, defender.coord.y],
 			"remaining_ms": maxi(0, int(rooms[token]["defense_deadline_ms"]) - Time.get_ticks_msec())}
 	return state

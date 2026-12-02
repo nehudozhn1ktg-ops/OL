@@ -699,6 +699,10 @@ func resolve_attack() -> Dictionary:
 			"wounded": false, "coin": "", "reason": "нет объявленной атаки"}
 	var attacker: Unit = pending_attack["attacker"]
 	var defender: Unit = pending_attack["defender"]
+	if pending_attack.has("blast_damage"):
+		var blast_damage: int = pending_attack["blast_damage"]
+		pending_attack.clear()
+		return _resolve_blast_defense(attacker, defender, blast_damage)
 	var extra_damage: int = pending_attack["extra_damage"]
 	var min_attack: int = pending_attack["min_attack"]
 	pending_attack.clear()
@@ -766,6 +770,11 @@ func _strike(attacker: Unit, defender: Unit, extra_damage: int = 0, min_attack: 
 		if attacker.abilities.has("black_flame") and board.terrain_at(defender.coord) == Board.TERRAIN_FOREST:
 			raw += 1
 		damage = raw + attack_bonus(attacker) + extra_damage
+	return _resolve_damage(attacker, defender, damage, shot_distance, true)
+
+
+func _resolve_damage(attacker: Unit, defender: Unit, damage: int, shot_distance: int,
+		trigger_explosion: bool) -> Dictionary:
 	var shield_bonus: int = 2 if defender.shield else 0
 	var raw_def: int = dice.d4()
 	if defender.abilities.has("crystal_gamble") and raw_def % 2 == 0:
@@ -778,31 +787,21 @@ func _strike(attacker: Unit, defender: Unit, extra_damage: int = 0, min_attack: 
 	if not result["hit"]:
 		return result
 
-	var owner_id := attacker.owner
 	if defender.no_wound:
-		var expl_cell := defender.coord
 		result["reason"] = "призванная фигура не имеет механики ранения — погибает"
-		_kill_or_reborn(defender, owner_id, result)
-		if result["killed"] and attacker.abilities.has("explosion"):
-			_explode_at(expl_cell, attacker)
+		_resolve_lethal_hit(attacker, defender, result, trigger_explosion)
 		return result
 
 	if defender.wounded:
-		var expl_cell := defender.coord
 		result["reason"] = "рана повторно — фигура покидает поле"
-		_kill_or_reborn(defender, owner_id, result)
-		if result["killed"] and attacker.abilities.has("explosion"):
-			_explode_at(expl_cell, attacker)
+		_resolve_lethal_hit(attacker, defender, result, trigger_explosion)
 		return result
 
 	var coin: String = dice.coin()
 	result["coin"] = coin
 	if coin == "black":
-		var expl_cell := defender.coord
 		result["reason"] = "чёрная сторона монеты — фигура погибает"
-		_kill_or_reborn(defender, owner_id, result)
-		if result["killed"] and attacker.abilities.has("explosion"):
-			_explode_at(expl_cell, attacker)
+		_resolve_lethal_hit(attacker, defender, result, trigger_explosion)
 	else:
 		defender.wounded = true
 		result["wounded"] = true
@@ -810,45 +809,67 @@ func _strike(attacker: Unit, defender: Unit, extra_damage: int = 0, min_attack: 
 	return result
 
 
-## Возрождение из кокона: если стоит — фигура переносится на его место живой.
-func _reborn_from_cocoon(unit: Unit) -> bool:
-	if not cocoon.has(unit.owner):
-		return false
-	var cell: Vector2i = cocoon[unit.owner]
-	cocoon.erase(unit.owner)
-	unit.coord = cell
-	unit.wounded = false
-	unit.no_wound = false
-	unit.armor_boost = 0
-	return true
+func _resolve_lethal_hit(attacker: Unit, defender: Unit, result: Dictionary, trigger_explosion: bool) -> void:
+	var center := defender.coord
+	var replica := _destroy_unit(defender, attacker.owner)
+	result["killed"] = true
+	if replica != null:
+		result["reborn"] = true
+		result["reason"] += ". Кокон создал здоровую копию"
+	if trigger_explosion and attacker.abilities.has("explosion"):
+		var follow_up := _explode_at(center, attacker, replica, int(result["damage"]))
+		if not follow_up.is_empty():
+			result["explosion"] = follow_up
+			result["reason"] += " " + str(follow_up["reason"])
 
 
 ## Взрыв (слияние Взрыв): при убийстве — ранит соседей цели.
-func _explode_at(coord: Vector2i, attacker: Unit) -> void:
+func _explode_at(coord: Vector2i, attacker: Unit, replica: Unit, damage: int) -> Dictionary:
+	if damage > 0:
+		for player in cocoon.keys():
+			if board.distance(coord, cocoon[player]) == 1:
+				cocoon.erase(player)
 	var victims: Array = []
 	for u in units:
-		if u.owner != attacker.owner and board.distance(coord, u.coord) == 1:
+		if u != replica and u.owner != attacker.owner and board.distance(coord, u.coord) == 1:
 			victims.append(u)
 	for u in victims:
 		if u.wounded:
-			_remove(u)
-			_add_score(attacker.owner, 1)
-			_gain_kill_resource(attacker.owner)
+			_destroy_unit(u, attacker.owner)
 		else:
 			u.wounded = true
+	if replica == null or board.distance(coord, replica.coord) != 1:
+		return {}
+	pending_attack = {"attacker": attacker, "defender": replica, "blast_damage": damage}
+	if can_defend_with_biomass(replica):
+		return {}
+	return resolve_attack()
 
 
-## Гибель с проверкой кокона: возрождение (без очков) или удаление (очки + ресурс).
-func _kill_or_reborn(defender: Unit, owner_id: int, result: Dictionary) -> void:
-	if _reborn_from_cocoon(defender):
-		result["killed"] = false
-		result["reborn"] = true
-		result["reason"] = "фигура возродилась из кокона"
-		return
-	result["killed"] = true
-	_remove(defender)
+func _resolve_blast_defense(attacker: Unit, replica: Unit, damage: int) -> Dictionary:
+	var result := _resolve_damage(attacker, replica, damage, 1, false)
+	result["kind"] = "explosion"
+	var outcome: String = result["reason"]
+	if outcome.is_empty():
+		outcome = "копия выдержала удар"
+	result["reason"] = "Взрыв, урон %d против защиты %d. %s" % [damage, result["defense"], outcome]
+	return result
+
+
+## Гибель от атаки или эффекта. Слияния по-прежнему убирают фигуры через _remove.
+func _destroy_unit(unit: Unit, owner_id: int, reward_resource: bool = true) -> Unit:
+	var replica: Unit
+	if cocoon.has(unit.owner):
+		var cell: Vector2i = cocoon[unit.owner]
+		cocoon.erase(unit.owner)
+		replica = unit.copy_unwounded(cell)
+		# Новый член отряда должен появиться до проверки потери флага.
+		units.append(replica)
+	_remove(unit)
 	_add_score(owner_id, 1)
-	_gain_kill_resource(owner_id)
+	if reward_resource:
+		_gain_kill_resource(owner_id)
+	return replica
 
 
 func _remove(unit: Unit) -> void:
@@ -1398,12 +1419,11 @@ func slay(caster: Unit, target: Unit) -> Dictionary:
 	if not verdict["ok"]:
 		return verdict
 	spend_essence(caster.owner, ESSENCE_SLAY)
-	var owner_id := caster.owner
-	var name_ru := target.name_ru
-	_remove(target)
-	_add_score(owner_id, 1)
+	var reason := "заклинание уничтожило %s" % target.name_ru
+	if _destroy_unit(target, caster.owner, false) != null:
+		reason += ". Кокон создал здоровую копию"
 	caster.acted = true
-	return {"ok": true, "reason": "заклинание уничтожило %s" % name_ru}
+	return {"ok": true, "reason": reason}
 
 
 func necromancer_spells(caster: Unit) -> Array[Dictionary]:

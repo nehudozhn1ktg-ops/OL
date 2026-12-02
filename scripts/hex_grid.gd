@@ -512,7 +512,13 @@ func _finish_attack() -> void:
 	var blow := game.resolve_attack()
 	var text := "Атака: урон %d против защиты %d. %s" % [
 		blow["damage"], blow["defense"], blow["reason"]]
+	if blow.get("kind") == "explosion":
+		text = str(blow["reason"])
 	_clear_selection()
+	if game.pending_defender() != null:
+		pending_defense = true
+		defense_requested.emit(game.pending_defender())
+		text += " Копия защищается от Взрыва."
 	status.emit(text)
 
 
@@ -636,8 +642,11 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon"]:
-				status.emit(str(result.get("reason", "")))
+			if result.get("kind") in ["spell", "cocoon", "explosion"]:
+				var reason := str(result.get("reason", ""))
+				if result.get("defense_timed_out", false):
+					reason += " Время ответа истекло."
+				status.emit(reason)
 			elif result.has("damage") and result.has("defense"):
 				var reason := str(result.get("reason", ""))
 				if reason.is_empty():
@@ -687,6 +696,8 @@ func _click(coord: Vector2i) -> void:
 		return
 	if client != null:
 		_network_click(coord)
+		return
+	if pending_defense:
 		return
 	if action_mode == "cocoon":
 		_place_selected_cocoon(coord)
@@ -865,6 +876,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			_click(pixel_to_hex(get_local_mouse_position()))
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			if client == null and pending_defense:
+				return
 			_clear_selection()
 			status.emit("Выбор снят")
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_SPACE:
@@ -943,6 +956,9 @@ func end_turn() -> void:
 		_clear_selection()
 		status.emit("Ход передан (ждём сервер).")
 		queue_redraw()
+		return
+	if pending_defense:
+		status.emit("Дождитесь ответа защитника.")
 		return
 	game.end_turn()
 	_clear_selection()
