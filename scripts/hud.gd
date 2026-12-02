@@ -44,6 +44,7 @@ var _move_panel: PanelContainer
 ## Панель ответа защитника: «Броня +1» за биомассу или пропустить (ADR-015).
 var _defend_panel: PanelContainer
 var _btn_end: Button
+var _btn_barricade: Button
 ## Подсказка ходит за курсором; на снимке её ставят в заданную точку.
 var _follow_mouse: bool = true
 
@@ -58,6 +59,7 @@ func _ready() -> void:
 	_build_defend()
 	_build_tooltip()
 	_build_end_turn()
+	_build_barricade()
 	_refresh_resource()
 
 
@@ -273,6 +275,28 @@ func _build_end_turn() -> void:
 func _on_end_turn() -> void:
 	if grid != null:
 		grid.end_turn()
+
+
+func _build_barricade() -> void:
+	_btn_barricade = Button.new()
+	_btn_barricade.name = "Barricade"
+	_btn_barricade.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_btn_barricade.offset_left = -250.0
+	_btn_barricade.offset_right = -12.0
+	_btn_barricade.offset_top = 58.0
+	_btn_barricade.offset_bottom = 96.0
+	_btn_barricade.pressed.connect(func(): grid.choose_barricade_placement())
+	_btn_barricade.hide()
+	add_child(_btn_barricade)
+
+
+func _refresh_barricade() -> void:
+	var control := grid.barricade_control() if grid != null else {}
+	_btn_barricade.visible = not control.is_empty()
+	if _btn_barricade.visible:
+		_btn_barricade.disabled = not control["ok"]
+		_btn_barricade.text = "Поставить баррикаду · %d" % int(control["remaining"])
+		_btn_barricade.tooltip_text = str(control["reason"]) if _btn_barricade.disabled else "Поставить рядом со своей фигурой"
 
 
 func _panel_style(color: Color = Color(0.06, 0.07, 0.09, 0.88)) -> StyleBoxFlat:
@@ -497,6 +521,8 @@ func _figure_lines(unit: Unit) -> Array[String]:
 
 
 func _tile_lines(coord: Vector2i) -> Array[String]:
+	if grid.board.has_barricade(coord):
+		return ["Баррикада · 1 ОЗ", "Блокирует движение. Разрушается от любого положительного урона."]
 	var terrain := grid.board.terrain_at(coord)
 	var lines: Array[String] = ["Клетка: %s" % grid.terrain_name(terrain)]
 	var effect := grid.terrain_effect(terrain)
@@ -541,6 +567,7 @@ func show_tooltip_at(unit: Unit, at: Vector2) -> void:
 
 func _process(_delta: float) -> void:
 	_refresh_resource()
+	_refresh_barricade()
 	if _tooltip.visible and _follow_mouse:
 		var mouse := get_global_mouse_position()
 		var view := get_viewport_rect().size

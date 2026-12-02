@@ -15,6 +15,7 @@ const TERRAIN_KEY := 4
 const TERRAIN_FLAG := 5
 const TERRAIN_CAMP := 6
 const TERRAIN_BARRICADE := 7
+const BARRICADE_HP := 1
 
 const TERRAIN_LAND := TERRAIN_GRASS
 
@@ -32,11 +33,14 @@ const DIRECTIONS: Array[Vector2i] = [
 
 ## coord (Vector2i) -> террейн (int)
 var cells: Dictionary = {}
+## coord (Vector2i) -> владелец выставленной фишки. Местность хранится в cells.
+var barricade_objects: Dictionary = {}
 
 
 ## Круглое поле радиуса radius. water — список водных клеток.
 func build_disk(radius: int, water: Array[Vector2i] = []) -> void:
 	cells.clear()
+	barricade_objects.clear()
 	for coord in within_radius(Vector2i.ZERO, radius):
 		cells[coord] = TERRAIN_WATER if water.has(coord) else TERRAIN_LAND
 
@@ -56,11 +60,18 @@ func load_map(path: String) -> bool:
 		push_error("плохой json карты: %s" % path)
 		return false
 	cells.clear()
+	barricade_objects.clear()
 	for item in parsed["cells"]:
 		var name := String(item["t"])
 		if not TERRAIN_NAMES.has(name):
 			continue
-		cells[Vector2i(int(item["q"]), int(item["r"]))] = TERRAIN_NAMES[name]
+		var coord := Vector2i(int(item["q"]), int(item["r"]))
+		if name == "barricade":
+			# Старый формат карты не хранил местность под препятствием.
+			cells[coord] = TERRAIN_GRASS
+			barricade_objects[coord] = 0
+		else:
+			cells[coord] = TERRAIN_NAMES[name]
 	return true
 
 
@@ -77,12 +88,16 @@ func is_water(coord: Vector2i) -> bool:
 	return terrain_at(coord) == TERRAIN_WATER
 
 
+func has_barricade(coord: Vector2i) -> bool:
+	return barricade_objects.has(coord)
+
+
 ## ADR-001: на воду нельзя встать без способности ходить по воде.
 ## Клетки вне поля тоже непроходимы.
 func is_passable(coord: Vector2i, traits: Dictionary = {}) -> bool:
 	if not cells.has(coord):
 		return false
-	if cells[coord] == TERRAIN_FLAG or cells[coord] == TERRAIN_BARRICADE:
+	if cells[coord] == TERRAIN_FLAG or cells[coord] == TERRAIN_BARRICADE or has_barricade(coord):
 		return false  # канон: флаг и баррикада — физические препятствия
 	if cells[coord] == TERRAIN_WATER:
 		return bool(traits.get("water_walk", false))
@@ -93,7 +108,7 @@ func is_passable(coord: Vector2i, traits: Dictionary = {}) -> bool:
 func can_push_into(coord: Vector2i) -> bool:
 	if not cells.has(coord):
 		return false
-	return cells[coord] != TERRAIN_WATER
+	return cells[coord] != TERRAIN_WATER and not has_barricade(coord)
 
 
 func neighbors(coord: Vector2i) -> Array[Vector2i]:
