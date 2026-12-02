@@ -23,6 +23,7 @@ func _init() -> void:
 	_test_attack_from_forest()
 	_test_fort_always()
 	_test_data_loads_range()
+	_test_lianor_terrain_bonus()
 
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -138,3 +139,39 @@ func _test_data_loads_range() -> void:
 		if str(entry.get("id", "")) == "dante":
 			dante_range = int(entry.get("range", 1))
 	_check("у Данте range 3", dante_range == 3, "= %d" % dante_range)
+
+
+func _test_lianor_terrain_bonus() -> void:
+	print("Лианор: личные бонусы местности")
+	var game := _make_game()
+	var faction := FactionData.load_file("res://data/factions/elves.json")
+	var lianor: Unit
+	for entry in FactionData.roster(faction, 6):
+		if entry.get("id") == "lianor_the_silent":
+			lianor = game.add_unit_from_data(1, FOREST, entry)
+			break
+	_check("Лианор загружен из данных фракции", lianor != null)
+	if lianor == null:
+		return
+
+	var forest := Vector2i(4, 0)
+	game.board.set_terrain(forest, Board.TERRAIN_FOREST)
+	_check("с травы можно пройти на четвёртую клетку", game.can_move(lianor, forest)["ok"])
+	_check("на траве остаются базовые урон и броня",
+		game.attack_bonus(lianor) == lianor.damage and game.defense_bonus(lianor) == lianor.armor)
+	lianor.coord = forest
+	_check("на лесной клетке нет бонуса травы к передвижению", game.move_value(lianor) == lianor.move)
+	_check("в лесу в упор личная броня складывается с защитой леса",
+		game.defense_bonus(lianor, 1) == lianor.armor + 2)
+	_check("при дальнем ударе остаётся личная броня Лианора",
+		game.defense_bonus(lianor, 2) == lianor.armor + 1)
+	game.board.set_terrain(forest, Board.TERRAIN_FORT)
+	_check("на укреплении +1 к урону", game.attack_bonus(lianor) == lianor.damage + 1)
+	_check("на укреплении действует обычная броня клетки", game.defense_bonus(lianor) == lianor.armor + 1)
+	var neighbor := game.add_unit(2, Vector2i(3, 0))
+	game.activate(lianor)
+	game.dice.force([2, 4])
+	var attack := game.attack(lianor, neighbor)
+	_check("бонус укрепления учтён при броске атаки", attack.get("damage") == lianor.damage + 3)
+	game.board.set_terrain(forest, Board.TERRAIN_CAMP)
+	_check("в лагере нет личного бонуса к урону", game.attack_bonus(lianor) == lianor.damage)

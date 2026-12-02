@@ -11,6 +11,10 @@ var checks: int = 0
 
 
 func _init() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
 	_test_e2e()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -107,6 +111,161 @@ func _test_e2e() -> void:
 	_check("снова ходит игрок 1", int(st.get("current_player", 0)) == 1)
 	_check("фигур по-прежнему 24", int(st.get("units", []).size()) == 24)
 
+	_test_attack_from_game_scene(server, clients, token)
+
 	server.stop()
 	for c in clients:
 		c.ws.close()
+
+
+func _test_attack_from_game_scene(server: GameServer, clients: Array[GameClient], token: String) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var attacker: Unit
+	var defender: Unit
+	for unit in game.units:
+		if unit.owner == 1 and unit.can_attack and attacker == null:
+			attacker = unit
+		if unit.owner == 2 and defender == null:
+			defender = unit
+	_check("есть фигуры для сетевой атаки через сцену", attacker != null and defender != null)
+	if attacker == null or defender == null:
+		return
+
+	var nearby: Array[Vector2i] = []
+	for cell: Vector2i in game.board.cells:
+		if not game.board.is_passable(cell) or game.unit_at(cell) != null:
+			continue
+		if game.board.distance(cell, defender.coord) <= game.attack_range(attacker):
+			continue
+		for neighbor in game.board.neighbors(cell):
+			if game.board.is_passable(neighbor) and game.unit_at(neighbor) == null:
+				nearby = [cell, neighbor]
+				break
+		if not nearby.is_empty():
+			break
+	_check("подготовлены клетки для проверки дальности", not nearby.is_empty())
+	if nearby.is_empty():
+		return
+	attacker.coord = nearby[0]
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 100)
+
+	var scenes: Array[Node] = []
+	for client in clients:
+		GameConfig.online = true
+		GameConfig.client = client
+		var scene := preload("res://scenes/main.tscn").instantiate()
+		root.add_child(scene)
+		scenes.append(scene)
+	GameConfig.online = false
+	GameConfig.client = null
+	var grid: HexGrid = scenes[0].get_node("HexGrid")
+	var hint: Label = scenes[0].get_node("UI/Hint")
+
+	grid._click(attacker.coord)
+	grid._click(defender.coord)
+	_pump(server, clients, 200)
+	_check("отказ по дальности виден в интерфейсе", hint.text.contains("дальности"))
+	_check("отказ не расходует активацию и не создаёт событие боя",
+		not attacker.activated and clients[0].events.is_empty())
+
+	defender.coord = nearby[1]
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 100)
+	grid._click(attacker.coord)
+	grid._click(defender.coord)
+	_pump(server, clients, 200)
+	_check("клик по противнику активирует фигуру и проводит атаку", attacker.activated and attacker.attacked)
+	var same_result := true
+	for i in clients.size():
+		var player_hint: Label = scenes[i].get_node("UI/Hint")
+		same_result = same_result and clients[i].events.size() == 1 and clients[i].events == clients[0].events
+		same_result = same_result and player_hint.text == hint.text
+	_check("все четыре игровых экрана показывают один результат боя",
+		same_result and hint.text.begins_with("Атака: урон"))
+	_test_flag_from_game_scene(server, clients, token, scenes)
+	for scene in scenes:
+		scene.free()
+
+
+func _test_flag_from_game_scene(server: GameServer, clients: Array[GameClient], token: String,
+		scenes: Array[Node]) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var grid: HexGrid = scenes[0].get_node("HexGrid")
+	var flag := game.flag_of(2)
+	var adjacent := Vector2i.ZERO
+	for neighbor in game.board.neighbors(flag):
+		if game.board.is_passable(neighbor):
+			adjacent = neighbor
+			break
+	var pawn: Unit
+	var king: Unit
+	for unit in game.units:
+		if unit.owner != 1 or not unit.can_attack or unit.attacked:
+			continue
+		if unit.is_king():
+			king = unit
+		elif pawn == null:
+			pawn = unit
+	_check("подготовлены две фигуры и соседняя с флагом клетка",
+		pawn != null and king != null and adjacent != Vector2i.ZERO)
+	if pawn == null or king == null or adjacent == Vector2i.ZERO:
+		return
+	var occupied := game.unit_at(adjacent)
+	if occupied != null and occupied != pawn:
+		occupied.coord = pawn.coord
+	pawn.coord = adjacent
+	game.begin_turn()
+	var initial_score := int(game.scores[1])
+	game.dice.forced_rolls.clear()
+	game.dice.force([3, 3])
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+
+	var hint: Label = scenes[0].get_node("UI/Hint")
+	grid._click(pawn.coord)
+	grid._click(game.flag_of(1))
+	_pump(server, clients, 160)
+	_check("отказ по своему флагу не тратит активацию и бросок",
+		hint.text.contains("свой флаг") and not pawn.activated and game.dice.forced_rolls == [3, 3])
+
+	grid._click(pawn.coord)
+	grid._click(flag)
+	_pump(server, clients, 160)
+	_check("обычная фигура на 3 тратит атаку, флаг и счёт сохраняются",
+		pawn.attacked and game.has_flag(flag) and int(game.scores[1]) == initial_score
+		and hint.text.contains("флаг устоял"))
+
+	pawn.coord = king.coord
+	king.coord = adjacent
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+	grid._click(king.coord)
+	grid._click(flag)
+	_pump(server, clients, 160)
+	_check("король на 3 уничтожает флаг и получает три очка",
+		king.attacked and not game.has_flag(flag) and int(game.scores[1]) == initial_score + 3)
+	var synced := true
+	for i in clients.size():
+		var player_grid: HexGrid = scenes[i].get_node("HexGrid")
+		var player_hint: Label = scenes[i].get_node("UI/Hint")
+		synced = synced and int(clients[i].state["scores"]["1"]) == initial_score + 3
+		synced = synced and player_grid.board.is_passable(flag) and player_hint.text.contains("флаг уничтожен")
+	_check("четыре клиента увидели результат, очки и свободную клетку", synced)
+
+	GameConfig.online = true
+	GameConfig.client = clients[1]
+	var reopened := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(reopened)
+	GameConfig.online = false
+	GameConfig.client = null
+	var reopened_grid: HexGrid = reopened.get_node("HexGrid")
+	_check("заново открытое поле берёт состояние флага из снимка матча",
+		reopened_grid.board.is_passable(flag) and not reopened_grid.board.is_passable(game.flag_of(1)))
+	reopened.free()
+
+	grid._click(king.coord)
+	grid._click(flag)
+	_pump(server, clients, 160)
+	_check("следующий клик по освобождённой клетке перемещает короля",
+		king.coord == flag and int(game.scores[1]) == initial_score + 3)
