@@ -32,11 +32,13 @@ const DIRECTIONS: Array[Vector2i] = [
 
 ## coord (Vector2i) -> террейн (int)
 var cells: Dictionary = {}
+var artifact_position: Variant = null
 
 
 ## Круглое поле радиуса radius. water — список водных клеток.
 func build_disk(radius: int, water: Array[Vector2i] = []) -> void:
 	cells.clear()
+	artifact_position = null
 	for coord in within_radius(Vector2i.ZERO, radius):
 		cells[coord] = TERRAIN_WATER if water.has(coord) else TERRAIN_LAND
 
@@ -56,11 +58,17 @@ func load_map(path: String) -> bool:
 		push_error("плохой json карты: %s" % path)
 		return false
 	cells.clear()
+	artifact_position = null
 	for item in parsed["cells"]:
 		var name := String(item["t"])
 		if not TERRAIN_NAMES.has(name):
 			continue
 		cells[Vector2i(int(item["q"]), int(item["r"]))] = TERRAIN_NAMES[name]
+	var artifact = parsed.get("artifact")
+	if artifact is Array and artifact.size() == 2:
+		var center := Vector2i(int(artifact[0]), int(artifact[1]))
+		if is_passable(center):
+			artifact_position = center
 	return true
 
 
@@ -77,12 +85,16 @@ func is_water(coord: Vector2i) -> bool:
 	return terrain_at(coord) == TERRAIN_WATER
 
 
+func has_artifact(coord: Vector2i) -> bool:
+	return artifact_position == coord
+
+
 ## ADR-001: на воду нельзя встать без способности ходить по воде.
 ## Клетки вне поля тоже непроходимы.
 func is_passable(coord: Vector2i, traits: Dictionary = {}) -> bool:
 	if not cells.has(coord):
 		return false
-	if cells[coord] == TERRAIN_FLAG or cells[coord] == TERRAIN_BARRICADE:
+	if has_artifact(coord) or cells[coord] == TERRAIN_FLAG or cells[coord] == TERRAIN_BARRICADE:
 		return false  # канон: флаг и баррикада — физические препятствия
 	if cells[coord] == TERRAIN_WATER:
 		return bool(traits.get("water_walk", false))
@@ -91,7 +103,7 @@ func is_passable(coord: Vector2i, traits: Dictionary = {}) -> bool:
 
 ## ADR-001: толкнуть фигуру в воду нельзя даже фигурой с water_walk.
 func can_push_into(coord: Vector2i) -> bool:
-	if not cells.has(coord):
+	if not cells.has(coord) or has_artifact(coord):
 		return false
 	return cells[coord] != TERRAIN_WATER
 
