@@ -96,17 +96,33 @@ func _setup_local() -> void:
 func _setup_network() -> void:
 	board.load_map(MatchSetup.MAP_PATH)
 	client = GameConfig.client
+	client.message_received.connect(_on_barricade_message)
+	_sync_network_barricades()
 	set_process(true)
 
 
 func _process(_delta: float) -> void:
 	if client != null:
 		client.poll()
-		for edit in client.state.get("barricade_terrain", []):
-			board.set_terrain(Vector2i(int(edit[0]), int(edit[1])), int(edit[2]))
 		if action_mode == "barricade" and not barricade_control().get("ok", false):
 			_clear_selection()
 		queue_redraw()
+
+
+func _on_barricade_message(message: Dictionary) -> void:
+	if message.get("type") == "state":
+		_sync_network_barricades()
+	elif message.get("type") == "event":
+		var event: Dictionary = message.get("payload", {})
+		if event.get("kind") == "barricade":
+			status.emit(str(event["reason"]))
+
+
+func _sync_network_barricades() -> void:
+	board.barricade_objects.clear()
+	for object in client.state.get("barricades", []):
+		var coord := Vector2i(int(object["q"]), int(object["r"]))
+		board.barricade_objects[coord] = int(object["owner"])
 
 
 ## Отряды всех игроков из фракционных листов: по шесть фигур к своим флагам.
@@ -244,7 +260,7 @@ func _draw() -> void:
 			draw_texture_rect(texture, _hex_rect(center), false)
 		else:
 			draw_colored_polygon(_hex_corners(center), _fill_color(coord))
-		if board.terrain_at(coord) == Board.TERRAIN_BARRICADE:
+		if board.has_barricade(coord):
 			for offset in [-0.2, 0.0, 0.2]:
 				draw_line(center + hex_size * Vector2(-0.46, offset - 0.1),
 					center + hex_size * Vector2(0.46, offset + 0.1), Color("#d9a475"), 3.0, true)
@@ -434,7 +450,7 @@ func _network_click(coord: Vector2i) -> void:
 			return
 	if board.has_cell(_net_selected):
 		var from := [_net_selected.x, _net_selected.y]
-		if board.terrain_at(coord) == Board.TERRAIN_BARRICADE:
+		if board.has_barricade(coord):
 			client.intent("attack", {"from": from, "target": [coord.x, coord.y], "activate": true})
 		else:
 			client.intent("move", {"from": from, "to": [coord.x, coord.y]})
@@ -479,9 +495,9 @@ func _click(coord: Vector2i) -> void:
 		_finish_attack()
 		return
 
-	if selected_unit != null and action_mode == "attack" and board.terrain_at(coord) == Board.TERRAIN_BARRICADE:
+	if selected_unit != null and action_mode == "attack" and board.has_barricade(coord):
 		var result := game.attack_barricade(selected_unit, coord)
-		if result["destroyed"]:
+		if result.has("damage"):
 			_clear_selection()
 		status.emit(result["reason"])
 		return

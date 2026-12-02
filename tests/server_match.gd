@@ -117,13 +117,15 @@ func _test_match() -> void:
 	var cell := Vector2i(1, 0)
 	for coord in [Vector2i.ZERO, cell, Vector2i(0, 1)]:
 		game.board.set_terrain(coord, Board.TERRAIN_GRASS)
+	game.board.set_terrain(cell, Board.TERRAIN_FOREST)
 	var mover := game.add_unit(3, Vector2i.ZERO)
 	var attacker := game.add_unit(4, Vector2i(0, 1))
 	clients[2].send({"type": "intent", "payload": {"action": "place_barricade", "target": [1, 0]}})
 	_pump(server, clients, 120)
 	_check("четыре клиента получили баррикаду", clients.all(func(client: Client):
-		var changes: Array = client.last("state").get("payload", {}).get("barricade_terrain", [])
-		return changes.size() == 1 and int(changes[0][2]) == Board.TERRAIN_BARRICADE))
+		var objects: Array = client.last("state").get("payload", {}).get("barricades", [])
+		return objects.size() == 1 and int(objects[0]["owner"]) == 3 and int(objects[0]["hp"]) == 1))
+	_check("при постановке сервер сохраняет лес", game.board.terrain_at(cell) == Board.TERRAIN_FOREST)
 	clients[2].send({"type": "intent", "payload": {"action": "move", "from": [0, 0], "to": [1, 0]}})
 	_pump(server, clients, 120)
 	_check("баррикада блокирует ход на сервере", mover.coord == Vector2i.ZERO)
@@ -132,10 +134,10 @@ func _test_match() -> void:
 	clients[3].send({"type": "intent", "payload": {"action": "attack",
 		"from": [0, 1], "target": [1, 0], "activate": true}})
 	_pump(server, clients, 120)
-	_check("баррикада разрушена сетевой атакой", attacker.attacked and game.board.terrain_at(cell) == Board.TERRAIN_GRASS)
+	_check("баррикада разрушена сетевой атакой, лес сохранён",
+		attacker.attacked and game.board.is_passable(cell) and game.board.terrain_at(cell) == Board.TERRAIN_FOREST)
 	_check("четыре клиента получили открытую клетку", clients.all(func(client: Client):
-		var changes: Array = client.last("state").get("payload", {}).get("barricade_terrain", [])
-		return changes.size() == 1 and int(changes[0][2]) == Board.TERRAIN_GRASS))
+		return client.last("state").get("payload", {}).get("barricades", []).is_empty()))
 
 	server.stop()
 	for c in clients:

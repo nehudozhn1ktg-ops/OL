@@ -261,7 +261,7 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	if attacker == null:
 		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
 		return
-	if game.board.terrain_at(target) == Board.TERRAIN_BARRICADE:
+	if game.board.has_barricade(target):
 		_attack_barricade(p, token, game, attacker, target, bool(payload.get("activate", false)))
 		return
 	if defender == null:
@@ -287,7 +287,8 @@ func _attack_barricade(p: Dictionary, token: String, game: Game, attacker: Unit,
 		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
 		return
 	var result := game.attack_barricade(attacker, target)
-	_broadcast(token, {"type": "event", "payload": {"kind": "barricade", "reason": result["reason"]}})
+	_broadcast(token, {"type": "event", "payload": {"kind": "barricade",
+		"damage": result["damage"], "destroyed": result["destroyed"], "reason": result["reason"]}})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
@@ -311,9 +312,10 @@ func _state(token: String) -> Dictionary:
 	for u in game.units:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
 			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved})
-	var terrain_changes: Array = []
-	for coord in game.barricade_edits:
-		terrain_changes.append([coord.x, coord.y, game.board.terrain_at(coord)])
+	var objects: Array[Dictionary] = []
+	for coord in game.board.barricade_objects:
+		objects.append({"q": coord.x, "r": coord.y, "owner": game.board.barricade_objects[coord],
+			"hp": Board.BARRICADE_HP})
 	var controls := {}
 	var player := game.current_player
 	if game.factions.get(player) == "people" and game.winner == 0:
@@ -331,7 +333,7 @@ func _state(token: String) -> Dictionary:
 		"winner": game.winner,
 		"scores": game.scores.duplicate(),
 		"units": units,
-		"barricade_terrain": terrain_changes,
+		"barricades": objects,
 		"barricade_control": controls,
 	}
 

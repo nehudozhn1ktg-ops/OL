@@ -14,6 +14,7 @@ func _init() -> void:
 
 func _run() -> void:
 	_test_barricades()
+	_test_damage_and_actions()
 	_test_button()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -46,10 +47,11 @@ func _test_barricades() -> void:
 
 	var unit := game.add_unit(1, Vector2i(0, 0)).configure("pawn", 2, 0, 0)
 	var cell := Vector2i(0, 1)
+	game.board.set_terrain(cell, Board.TERRAIN_FOREST)
 	var v := game.place_barricade(1, cell)
 	_check("баррикада поставлена", v["ok"])
 	_check("осталось 3", game.barricades_of(1) == 3)
-	_check("террейн = баррикада", game.board.terrain_at(cell) == Board.TERRAIN_BARRICADE)
+	_check("лес остаётся под баррикадой", game.board.terrain_at(cell) == Board.TERRAIN_FOREST)
 	_check("баррикада непроходима", game.board.is_passable(cell) == false)
 
 	game.board.set_terrain(Vector2i(1, 0), Board.TERRAIN_WATER)
@@ -61,7 +63,7 @@ func _test_barricades() -> void:
 	game.activate(attacker)
 	var av := game.attack_barricade(attacker, cell)
 	_check("баррикада разрушена атакой", av["destroyed"])
-	_check("террейн снова трава", game.board.terrain_at(cell) == Board.TERRAIN_GRASS)
+	_check("после разрушения лес сохраняется", game.board.terrain_at(cell) == Board.TERRAIN_FOREST and game.board.is_passable(cell))
 	_check("разрушение не возвращает фишку", game.barricades_of(1) == 3)
 	game.end_turn()
 	var before := game.barricades_of(1)
@@ -70,6 +72,33 @@ func _test_barricades() -> void:
 	for coord in [Vector2i(-1, 0), Vector2i(0, -1), Vector2i(-1, 1)]:
 		_check("можно потратить одну из оставшихся фишек", game.place_barricade(1, coord)["ok"])
 	_check("пятую баррикаду поставить нельзя", game.barricades_of(1) == 0 and not game.place_barricade(1, cell)["ok"])
+
+
+func _test_damage_and_actions() -> void:
+	var game := _make_game()
+	game.factions[1] = "people"
+	game.start_barricades(1)
+	game.add_unit(1, Vector2i.ZERO)
+	var cell := Vector2i(1, 0)
+	game.place_barricade(1, cell)
+	game.end_turn()
+	var first := game.add_unit(2, Vector2i(0, 1)).configure("pawn", 2, -1, 0)
+	var second := game.add_unit(2, Vector2i(1, -1)).configure("pawn", 2, 0, 0)
+	var third := game.add_unit(2, Vector2i(3, 0))
+	_check("баррикада вне дальности обычной пешки", not game.can_attack_barricade(third, cell, false)["ok"])
+	third.range = 2
+	_check("дальнобойная фигура достаёт баррикаду", game.can_attack_barricade(third, cell, false)["ok"])
+	game.activate(first)
+	game.dice.force([1, 1], ["white"])
+	var miss := game.attack_barricade(first, cell)
+	_check("нулевой урон оставляет фишку и тратит атаку", not miss["destroyed"] and first.attacked)
+	_check("одна фигура не может повторить атаку", not game.can_attack_barricade(first, cell)["ok"])
+	game.activate(second)
+	var hit := game.attack_barricade(second, cell)
+	_check("одна единица урона уничтожает фишку", hit["destroyed"] and second.attacked)
+	_check("для баррикады не бросают защиту или монету",
+		game.dice.forced_rolls.is_empty() and game.dice.forced_coins.size() == 1)
+	_check("атаки по баррикаде заняли обе базовые активации", not game.activate(third))
 
 
 func _test_button() -> void:
@@ -91,11 +120,12 @@ func _test_button() -> void:
 		button.pressed.emit()
 		_check("поле подсветило подходящую клетку", grid.legal_cells.has(cell))
 		grid._click(cell)
-		_check("клик выставил баррикаду", game.board.terrain_at(cell) == Board.TERRAIN_BARRICADE)
+		_check("клик выставил баррикаду поверх травы",
+			game.board.terrain_at(cell) == Board.TERRAIN_GRASS and not game.board.is_passable(cell))
 		_check("баррикада блокирует ход", not game.can_move(game.units[0], cell)["ok"])
 		grid.end_turn()
 		grid.select_unit(enemy)
 		grid.choose_action("attack")
 		grid._click(cell)
-		_check("атака убрала баррикаду", game.board.terrain_at(cell) == Board.TERRAIN_GRASS and enemy.attacked)
+		_check("атака убрала баррикаду", game.board.is_passable(cell) and enemy.attacked)
 	scene.queue_free()

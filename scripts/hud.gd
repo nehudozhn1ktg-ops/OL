@@ -521,6 +521,8 @@ func _figure_lines(unit: Unit) -> Array[String]:
 
 
 func _tile_lines(coord: Vector2i) -> Array[String]:
+	if grid.board.has_barricade(coord):
+		return ["Баррикада · 1 ОЗ", "Блокирует движение. Разрушается от любого положительного урона."]
 	var terrain := grid.board.terrain_at(coord)
 	var lines: Array[String] = ["Клетка: %s" % grid.terrain_name(terrain)]
 	var effect := grid.terrain_effect(terrain)
