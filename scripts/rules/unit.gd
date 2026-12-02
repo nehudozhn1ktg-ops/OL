@@ -40,6 +40,7 @@ var no_wound: bool = false
 var activated: bool = false
 var moved: bool = false
 var attacked: bool = false
+var turn_finished: bool = false
 ## Рокировка (люди): фигура уже рокировалась в этот ход (раз за ход).
 var castled: bool = false
 
@@ -113,5 +114,6 @@ func reset_turn_state() -> void:
 	moved = false
 	attacked = false
 	acted = false
+	turn_finished = false
 	castled = false
 	mp_left = move

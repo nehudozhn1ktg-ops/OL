@@ -366,6 +366,9 @@ func select_unit(unit: Unit) -> void:
 func choose_action(mode: String) -> void:
 	if selected_unit == null or pending_defense:
 		return
+	if selected_unit.turn_finished:
+		status.emit("Фигура уже закончила свой ход.")
+		return
 	selected_spell.clear()
 	match mode:
 		"move":
@@ -402,7 +405,7 @@ func active_castle_cells() -> Array[Vector2i]:
 				cells.append(cell)
 	elif selected_unit != null and not pending_defense:
 		for cell in board.neighbors(selected_unit.coord):
-			if game.can_castle(selected_unit, game.unit_at(cell), false)["ok"]:
+			if game.can_castle(selected_unit, game.unit_at(cell))["ok"]:
 				cells.append(cell)
 	return cells
 
@@ -426,9 +429,6 @@ func _active_castle_at(coord: Vector2i) -> void:
 	if client != null:
 		client.intent("castle", {"from": [_net_selected.x, _net_selected.y], "target": [coord.x, coord.y]})
 		_clear_selection()
-		return
-	if not selected_unit.activated and not game.activate(selected_unit):
-		status.emit(game.can_activate(selected_unit)["reason"])
 		return
 	var result := game.castle(selected_unit, game.unit_at(coord))
 	if result["ok"]:
@@ -680,6 +680,7 @@ func can_open_network_spells() -> bool:
 	return (int(client.state.get("current_player", 0)) == client.seat
 		and int(client.state.get("winner", 0)) == 0
 		and int(unit.get("owner", 0)) == client.seat and bool(unit.get("can_cast_spell", false))
+		and not bool(unit.get("turn_finished", false))
 		and not bool(unit.get("attacked", false)) and not bool(unit.get("acted", false)))
 
 

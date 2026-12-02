@@ -292,11 +292,10 @@ func _test_resurrect() -> void:
 	var game4 := _make_game()
 	_register_summonables(game4)
 	game4.essence[1] = 4
-	var necro4 := _necro(game4)
 	var enemy4 := game4.add_unit(2, Vector2i(2, 0)).configure("pawn", 2, 0, 0)
 	var killer := game4.add_unit(1, Vector2i(3, 0)).configure("pawn", 2, 0, 0)
 	_combat_kill(game4, killer, enemy4)
-	game4.current_player = 1
+	var necro4 := _necro(game4)
 	var verdict4 := game4.resurrect(necro4, enemy4, Vector2i(1, 0))
 	_check("чужую нельзя", verdict4["ok"] == false)
 	_check("причина названа", str(verdict4["reason"]).contains("свою"))

@@ -289,12 +289,12 @@ func _test_castling_from_game_scene(server: GameServer, clients: Array[GameClien
 		for neighbor in game.board.neighbors(cell):
 			if game.board.terrain_at(neighbor) == Board.TERRAIN_GRASS and game.unit_at(neighbor) == null:
 				cells.append(neighbor)
-		if cells.size() >= 2:
+		if cells.size() >= 3:
 			cells.push_front(cell)
 			break
 		cells.clear()
-	_check("найдены фигуры и клетки для рокировок", people.size() >= 2 and attacker != null and cells.size() >= 3)
-	if people.size() < 2 or attacker == null or cells.size() < 3:
+	_check("найдены фигуры и клетки для рокировок", people.size() >= 2 and attacker != null and cells.size() >= 4)
+	if people.size() < 2 or attacker == null or cells.size() < 4:
 		return
 	var first := people[0]
 	var ally := people[1]
@@ -318,6 +318,19 @@ func _test_castling_from_game_scene(server: GameServer, clients: Array[GameClien
 		first.coord == cells[1] and ally.coord == cells[0] and first.activated
 		and not first.attacked and not first.moved)
 
+	grid._click(ally.coord)
+	_check("один выбор другой фигуры не завершает ход первой", not first.turn_finished)
+	var move_to := cells[3]
+	grid._click(move_to)
+	_pump(server, clients, 120)
+	grid._click(first.coord)
+	grid._click(attacker.coord)
+	_pump(server, clients, 120)
+	var hint: Label = scenes[2].get_node("UI/Hint")
+	_check("движение другой фигуры закрывает атаку первой на сервере",
+		ally.coord == move_to and not ally.activated and first.turn_finished and not first.attacked
+		and hint.text.contains("уже закончила свой ход") and game.activated_count(3) == 1)
+	ally.coord = cells[0]
 	var defender := game.unit_at(cells[0])
 	var replacement := game.unit_at(cells[1])
 	game.current_player = 4

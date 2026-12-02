@@ -600,12 +600,12 @@ func _position_boost_panels() -> void:
 
 
 func _update_buttons(unit: Unit) -> void:
-	_btn_move.disabled = unit.moved
-	_btn_attack.disabled = unit.attacked or unit.acted or not unit.can_attack
+	_btn_move.disabled = unit.turn_finished or unit.moved
+	_btn_attack.disabled = unit.turn_finished or unit.attacked or unit.acted or not unit.can_attack
 	# «Действие» показываем только когда оно реализовано у фигуры (cast_spell).
 	var has_action := grid.game.has_action(unit)
 	_btn_action.visible = has_action
-	_btn_action.disabled = unit.attacked or unit.acted
+	_btn_action.disabled = unit.turn_finished or unit.attacked or unit.acted
 
 
 # --- Строка характеристик ----------------------------------------------------

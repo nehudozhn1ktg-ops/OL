@@ -283,15 +283,10 @@ func _castle(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	if unit == null:
 		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
 		return
-	var target := game.unit_at(_coord(payload["target"]))
-	var verdict := game.can_castle(unit, target, false)
-	if not verdict["ok"]:
-		_send(p, {"type": "rejected", "reason": verdict["reason"]})
+	var result := game.castle(unit, game.unit_at(_coord(payload["target"])))
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
 		return
-	if not unit.activated and not game.activate(unit):
-		_send(p, {"type": "rejected", "reason": game.can_activate(unit)["reason"]})
-		return
-	var result := game.castle(unit, target)
 	result["kind"] = "castle"
 	_broadcast(token, {"type": "event", "payload": result})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
@@ -495,7 +490,9 @@ func _state(token: String) -> Dictionary:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
 			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved,
 			"attacked": u.attacked, "acted": u.acted, "can_cast_spell": u.abilities.has("cast_spell"),
-			"can_castle": game.factions.get(u.owner) == "people" and not u.castled,
+			"can_castle": game.factions.get(u.owner) == "people" and not u.castled and not u.turn_finished
+				and (u.activated or game.can_activate(u)["ok"]),
+			"turn_finished": u.turn_finished,
 			"kind": u.kind})
 	var cocoons: Array[Dictionary] = []
 	for player in game.cocoon:

@@ -99,6 +99,8 @@ var fusion_defs: Dictionary = {}
 ## Отложенная атака (двухфазный бой, ADR-015): объявление → (ответ защитника) → бросок.
 ## Ключи: attacker, defender, extra_damage, min_attack. Пусто — атаки не объявлено.
 var pending_attack: Dictionary = {}
+var _acting_unit: Unit
+var _removed_activations: Dictionary = {}
 
 
 func setup(board_: Board, dice_: Dice = null, player_count_: int = 2) -> void:
@@ -239,16 +241,31 @@ func _has_elemental_ability(unit: Unit, ability: String) -> bool:
 # --- Активация фигур --------------------------------------------------------
 
 func activated_count(player: int) -> int:
-	var count := 0
+	var count := int(_removed_activations.get(player, 0))
 	for unit in units:
 		if unit.owner == player and unit.activated:
 			count += 1
 	return count
 
 
-func can_activate(unit: Unit) -> Dictionary:
+func _can_use_unit(unit: Unit) -> Dictionary:
 	if unit.owner != current_player:
 		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	if unit.turn_finished:
+		return {"ok": false, "reason": "фигура уже закончила свой ход"}
+	return {"ok": true, "reason": ""}
+
+
+func _start_unit_action(unit: Unit) -> void:
+	if _acting_unit != null and _acting_unit != unit and _acting_unit.owner == unit.owner:
+		_acting_unit.turn_finished = true
+	_acting_unit = unit
+
+
+func can_activate(unit: Unit) -> Dictionary:
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if unit.activated:
 		return {"ok": false, "reason": "фигура уже активирована"}
 	var limit: int = MAX_ACTIVATIONS + int(extra_activations.get(current_player, 0))
@@ -260,6 +277,7 @@ func can_activate(unit: Unit) -> Dictionary:
 func activate(unit: Unit) -> bool:
 	if not can_activate(unit)["ok"]:
 		return false
+	_start_unit_action(unit)
 	unit.activated = true
 	return true
 
@@ -267,8 +285,9 @@ func activate(unit: Unit) -> bool:
 # --- Передвижение -----------------------------------------------------------
 
 func can_move(unit: Unit, to: Vector2i, extra_move: int = 0) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if unit.moved:
 		return {"ok": false, "reason": "эта фигура уже двигалась"}
 	if not board.has_cell(to):
@@ -286,7 +305,7 @@ func can_move(unit: Unit, to: Vector2i, extra_move: int = 0) -> Dictionary:
 ## Клетки, куда фигура может дойти за свой ход (BFS по проходимости и занятости).
 func reachable(unit: Unit, extra_move: int = 0) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
-	if unit.owner != current_player or unit.moved:
+	if unit.owner != current_player or unit.turn_finished or unit.moved:
 		return result
 	var step: int = move_value(unit) + extra_move
 	var seen := {unit.coord: 0}
@@ -314,6 +333,7 @@ func reachable(unit: Unit, extra_move: int = 0) -> Array[Vector2i]:
 func move_unit(unit: Unit, to: Vector2i, extra_move: int = 0) -> bool:
 	if not can_move(unit, to, extra_move)["ok"]:
 		return false
+	_start_unit_action(unit)
 	unit.coord = to
 	unit.moved = true
 	unit.mp_left = 0
@@ -341,8 +361,9 @@ func move_with_biomass(unit: Unit, to: Vector2i, extra_move: int) -> Dictionary:
 ## Обмен местами с другой своей фигурой: стоит 2 передвижения, повторяется,
 ## пока хватает пула. Цель — любая своя фигура, любое расстояние.
 func can_swap(unit: Unit, target: Unit) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if target == null or not units.has(target):
 		return {"ok": false, "reason": "нет такой фигуры"}
 	if target == unit:
@@ -364,6 +385,7 @@ func swap(unit: Unit, target: Unit) -> Dictionary:
 	var verdict := can_swap(unit, target)
 	if not verdict["ok"]:
 		return verdict
+	_start_unit_action(unit)
 	var a := unit.coord
 	unit.coord = target.coord
 	target.coord = a
@@ -375,13 +397,16 @@ func swap(unit: Unit, target: Unit) -> Dictionary:
 
 ## Активная рокировка: активированная фигура меняется местами с соседней своей.
 ## Раз за ход фигуры, не заменяет атаку/передвижение, доступна только людям.
-func can_castle(unit: Unit, target: Unit, require_activation: bool = true) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+func can_castle(unit: Unit, target: Unit) -> Dictionary:
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if str(factions.get(unit.owner, "")) != "people":
 		return {"ok": false, "reason": "рокировка доступна только Ордену креста"}
-	if require_activation and not unit.activated:
-		return {"ok": false, "reason": "фигура не активирована"}
+	if not unit.activated:
+		var activation := can_activate(unit)
+		if not activation["ok"]:
+			return activation
 	if unit.castled:
 		return {"ok": false, "reason": "эта фигура уже рокировалась в этот ход"}
 	if target == null or not units.has(target):
@@ -399,6 +424,8 @@ func castle(unit: Unit, target: Unit) -> Dictionary:
 	var verdict := can_castle(unit, target)
 	if not verdict["ok"]:
 		return verdict
+	if not unit.activated:
+		activate(unit)
 	var a := unit.coord
 	unit.coord = target.coord
 	target.coord = a
@@ -458,8 +485,9 @@ func _fusion_for(a: Unit, b: Unit) -> String:
 
 
 func can_fuse(unit: Unit, target: Unit) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if str(factions.get(unit.owner, "")) != "elemental":
 		return {"ok": false, "reason": "слияние доступно только Эфиральду"}
 	if not unit.activated:
@@ -495,8 +523,9 @@ func fuse(unit: Unit, target: Unit) -> Dictionary:
 
 ## Телепортация Лавы на расстояние своего передвижения (патч 7).
 func can_teleport(unit: Unit, to: Vector2i) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if not unit.abilities.has("lava_teleport"):
 		return {"ok": false, "reason": "телепортация доступна только Лаве"}
 	if not unit.activated:
@@ -528,8 +557,9 @@ func teleport(unit: Unit, to: Vector2i) -> Dictionary:
 func can_pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
 	if not unit.abilities.has("magnet_pull"):
 		return {"ok": false, "reason": "магнетизм доступен только слиянию Магнетизм"}
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if not unit.moved:
 		return {"ok": false, "reason": "сначала передвиньте Магнетизм"}
 	if target == null or not units.has(target) or target == unit:
@@ -556,8 +586,9 @@ func pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
 # --- Бой --------------------------------------------------------------------
 
 func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0, require_activation: bool = true) -> Dictionary:
-	if attacker.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(attacker)
+	if not turn["ok"]:
+		return turn
 	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована: она может только двигаться"}
 	if not attacker.can_attack:
@@ -875,6 +906,10 @@ func _destroy_unit(unit: Unit, owner_id: int, reward_resource: bool = true) -> U
 
 func _remove(unit: Unit) -> void:
 	var owner_id := unit.owner
+	if unit.activated:
+		_removed_activations[owner_id] = int(_removed_activations.get(owner_id, 0)) + 1
+	if _acting_unit == unit:
+		_acting_unit = null
 	units.erase(unit)
 	graveyard.append(unit)
 	if str(factions.get(owner_id, "")) == "infected":
@@ -1067,8 +1102,9 @@ func place_barricade(player: int, coord: Vector2i) -> Dictionary:
 func can_attack_barricade(attacker: Unit, coord: Vector2i) -> Dictionary:
 	if board.terrain_at(coord) != Board.TERRAIN_BARRICADE:
 		return {"ok": false, "reason": "здесь нет баррикады"}
-	if attacker.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(attacker)
+	if not turn["ok"]:
+		return turn
 	if not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована"}
 	if not attacker.can_attack:
@@ -1164,8 +1200,9 @@ func cocoon_placements(player: int) -> Array[Vector2i]:
 func can_attack_cocoon(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
 	if not has_cocoon(coord):
 		return {"ok": false, "reason": "здесь нет кокона"}
-	if attacker.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(attacker)
+	if not turn["ok"]:
+		return turn
 	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована"}
 	if not attacker.can_attack:
@@ -1238,8 +1275,9 @@ func has_action(unit: Unit) -> bool:
 ## Общая проверка «фигура может действовать»: активирована, ход её игрока,
 ## ещё не атаковала и не действовала. Атака и действие исключают друг друга.
 func can_act(unit: Unit) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if not unit.activated:
 		return {"ok": false, "reason": "фигура не активирована: она может только двигаться"}
 	if not has_action(unit):
@@ -1467,7 +1505,7 @@ func necromancer_targets(caster: Unit, spell: Dictionary) -> Array[Vector2i]:
 
 func attackable_targets(unit: Unit, extra_range: int = 0) -> Array[Unit]:
 	var result: Array[Unit] = []
-	if unit.owner != current_player or unit.attacked or unit.acted or not unit.activated:
+	if unit.owner != current_player or unit.turn_finished or unit.attacked or unit.acted or not unit.activated:
 		return result
 	for other in units:
 		if can_attack(unit, other, extra_range)["ok"]:
@@ -1537,8 +1575,9 @@ func flag_of(owner: int) -> Vector2i:
 func can_attack_flag(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
 	if not flags.has(coord):
 		return {"ok": false, "reason": "здесь нет флага"}
-	if attacker.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(attacker)
+	if not turn["ok"]:
+		return turn
 	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована: она может только двигаться"}
 	if not attacker.can_attack:
@@ -1624,6 +1663,8 @@ func _add_score(player: int, amount: int) -> void:
 
 
 func begin_turn() -> void:
+	_acting_unit = null
+	_removed_activations.clear()
 	for unit in units:
 		unit.reset_turn_state()
 	extra_activations[current_player] = 0
