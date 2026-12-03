@@ -188,6 +188,7 @@ func _test_attack_from_game_scene(server: GameServer, clients: Array[GameClient]
 	_test_artifact_capture_and_release(server, clients, token, scenes)
 	_test_castling_after_capture(server, clients, token, scenes)
 	_test_artifact_biomass(server, clients, token, scenes)
+	_test_artifact_surge(server, clients, token, scenes)
 	for scene in scenes:
 		scene.free()
 
@@ -646,3 +647,66 @@ func _test_artifact_biomass(server: GameServer, clients: Array[GameClient], toke
 	_check("четыре клиента видят усиленную защиту, списано две биомассы",
 		game.biomass_of(1) == 1 and not infected.wounded
 		and clients.all(func(client): return int(client.events.back().get("defense", 0)) == 3))
+
+
+func _test_artifact_surge(server: GameServer, clients: Array[GameClient], token: String,
+		scenes: Array[Node]) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var lane: Array[Vector2i] = []
+	for start: Vector2i in game.board.cells:
+		for direction in Board.DIRECTIONS:
+			lane.clear()
+			for step in 4:
+				var cell := start + direction * step
+				if game.board.terrain_at(cell) != Board.TERRAIN_GRASS or game.unit_at(cell) != null:
+					break
+				lane.append(cell)
+			if lane.size() == 4:
+				break
+		if lane.size() == 4:
+			break
+	_check("подготовлены клетки для сетевого Всплеска", lane.size() == 4)
+	if lane.size() != 4:
+		return
+	var undead := game.add_unit(2, lane[0]).configure("pawn", 1, 0, 0)
+	var target := game.add_unit(4, lane[2]).configure("pawn", 2, 0, 0)
+	game.current_player = 2
+	game.begin_turn()
+	game.artifact_effects.assign([2])
+	game.essence[2] = 2
+	game.dice.forced_rolls.clear()
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+	var grid: HexGrid = scenes[1].get_node("HexGrid")
+	grid._click(undead.coord)
+	grid._click(lane[1])
+	_pump(server, clients, 150)
+	grid._click(undead.coord)
+	var surge := scenes[1].find_child("EssenceSurge", true, false) as Button
+	_check("кнопка Всплеска доступна после движения", undead.moved and surge != null and surge.is_visible_in_tree())
+	if surge == null:
+		return
+	surge.pressed.emit()
+	_pump(server, clients, 150)
+	_check("сетевой Всплеск списывает эссенцию и активирует фигуру без новых шагов",
+		game.essence_of(2) == 1 and undead.activated and game.activated_count(2) == 1 and game.move_value(undead) == 0)
+	game.dice.force([2, 4])
+	grid._click(target.coord)
+	_pump(server, clients, 150)
+	_check("четыре клиента видят +1 к урону после Всплеска, эссенция списана один раз",
+		undead.attacked and game.essence_of(2) == 1
+		and clients.all(func(client): return int(client.events.back().get("damage", 0)) == 3))
+
+	game.artifact_effects.clear()
+	game.begin_turn()
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+	grid._click(undead.coord)
+	surge.pressed.emit()
+	_pump(server, clients, 100)
+	_check("базовый Всплеск не тратит эссенцию до выбора цели", game.essence_of(2) == 1)
+	game.dice.force([3, 4])
+	grid._click(target.coord)
+	_pump(server, clients, 150)
+	_check("базовый сетевой Всплеск применяется при атаке и тратит одну эссенцию",
+		undead.attacked and game.essence_of(2) == 0)

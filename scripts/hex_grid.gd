@@ -71,6 +71,7 @@ var pending_defense: bool = false
 var client: GameClient = null
 var _net_selected: Vector2i = NO_NETWORK_SELECTION
 var _spell_activation_pending := false
+var _attack_surge := false
 var _defense_reply_id := 0
 var _seen_defense_id := 0
 var _defense_deadline_ms := -1
@@ -369,6 +370,7 @@ func _draw_outline(coord: Vector2i, color: Color, width: float) -> void:
 ## Выбрать фигуру: подсветки нет, пока игрок не выберет действие справа.
 func select_unit(unit: Unit) -> void:
 	selected_unit = unit
+	_attack_surge = false
 	action_mode = ""
 	selected_spell.clear()
 	attack_boost = {"damage": false, "range": false}
@@ -383,6 +385,7 @@ func select_unit(unit: Unit) -> void:
 
 ## Действие из панели: передвижение / атака / особое действие.
 func choose_action(mode: String) -> void:
+	_attack_surge = false
 	if client != null:
 		if can_select_network_biomass() and mode in ["move", "attack"]:
 			action_mode = mode
@@ -686,6 +689,7 @@ func _network_click(coord: Vector2i) -> void:
 		return
 	var clicked := _network_unit_at(coord)
 	if int(clicked.get("owner", 0)) == client.seat:
+		_attack_surge = false
 		action_mode = ""
 		attack_boost = {"damage": 0, "range": false}
 		move_boost = 0
@@ -706,7 +710,8 @@ func _network_click(coord: Vector2i) -> void:
 			status.emit("Передвижение отправлено серверу.")
 		else:
 			client.intent("attack", {"from": from, "target": [coord.x, coord.y], "activate": true,
-				"damage_boost": int(attack_boost.get("damage", 0)), "range_boost": bool(attack_boost.get("range", false))})
+				"damage_boost": int(attack_boost.get("damage", 0)), "range_boost": bool(attack_boost.get("range", false)),
+				"surge": _attack_surge})
 			status.emit("Атака отправлена серверу.")
 		_clear_selection()
 		return
@@ -745,6 +750,34 @@ func has_cocoon_at(coord: Vector2i) -> bool:
 		if Vector2i(int(cocoon["q"]), int(cocoon["r"])) == coord:
 			return true
 	return false
+
+
+func essence_surge_choice() -> Dictionary:
+	if client != null:
+		if client.seat != int(client.state.get("current_player", 0)) or not network_defense().is_empty():
+			return {}
+		return _network_unit_at(_net_selected).get("surge", {})
+	return game.essence_surge_choice(selected_unit)
+
+
+func choose_essence_surge() -> void:
+	var choice := essence_surge_choice()
+	if choice.is_empty():
+		return
+	if choice["prepare"]:
+		if client != null:
+			client.intent("prepare_surge", {"from": [_net_selected.x, _net_selected.y]})
+		else:
+			var result := game.prepare_essence_surge(selected_unit)
+			select_unit(selected_unit)
+			status.emit(result["reason"])
+		return
+	if client == null:
+		choose_action("attack")
+		if action_mode != "attack":
+			return
+	_attack_surge = true
+	status.emit("Всплеск: выберите цель атаки. Кубик 3–4.")
 
 
 func can_open_network_spells() -> bool:
@@ -812,7 +845,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact"]:
+			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -861,6 +894,8 @@ func _on_network_message(message: Dictionary) -> void:
 				_spell_activation_pending = false
 				network_selection_changed.emit()
 				network_spell_menu_requested.emit()
+			elif _net_selected != NO_NETWORK_SELECTION:
+				network_selection_changed.emit()
 
 
 func _click(coord: Vector2i) -> void:
@@ -889,7 +924,7 @@ func _click(coord: Vector2i) -> void:
 
 	if selected_unit != null and clicked != null and action_mode == "attack" and attack_targets.has(clicked):
 		var decl := game.declare_attack(selected_unit, clicked,
-			int(attack_boost.get("damage", 0)), bool(attack_boost.get("range", false)))
+			int(attack_boost.get("damage", 0)), bool(attack_boost.get("range", false)), _attack_surge)
 		if not decl["ok"]:
 			status.emit(decl["reason"])
 			return
@@ -961,6 +996,7 @@ func _click(coord: Vector2i) -> void:
 
 
 func _clear_selection() -> void:
+	_attack_surge = false
 	_net_selected = NO_NETWORK_SELECTION
 	_spell_activation_pending = false
 	selected_unit = null

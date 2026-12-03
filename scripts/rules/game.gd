@@ -228,7 +228,7 @@ func _has_grove_artifact(player: int) -> bool:
 
 ## Пула передвижения фигуры с учётом пассивок (Вода +1).
 func move_value(unit: Unit) -> int:
-	var v: int = unit.mp_left + lianor_terrain_bonus(unit, Board.TERRAIN_GRASS)
+	var v: int = unit.mp_left + lianor_terrain_bonus(unit, Board.TERRAIN_GRASS) + int(unit.essence_surged and not unit.moved)
 	if unit.abilities.has("water_move_bonus") or _has_elemental_ability(unit, "water_move_bonus"):
 		v += 1
 	return v
@@ -662,7 +662,70 @@ func attack(attacker: Unit, defender: Unit, bonus: Dictionary = {}) -> Dictionar
 			"wounded": false, "coin": "", "reason": verdict["reason"]}
 
 	attacker.attacked = true
-	return _resolve_attack_strike(attacker, defender, int(bonus.get("damage", 0)))
+	return _resolve_attack_strike(attacker, defender, int(bonus.get("damage", 0)) + int(attacker.essence_surged),
+		2 if attacker.essence_surged else 1)
+
+
+func essence_surge_cost(unit: Unit) -> int:
+	return 0 if not is_day and unit.abilities.has("essence_surge_free_at_night") else 1
+
+
+func attack_surge_error(unit: Unit) -> String:
+	if factions.get(unit.owner) != "undead":
+		return "всплеск эссенции доступен Нежити"
+	if has_artifact_effect(unit.owner):
+		return "выберите отдельную кнопку усиленного Всплеска"
+	if essence_of(unit.owner) < essence_surge_cost(unit):
+		return "не хватает эссенции для всплеска"
+	return ""
+
+
+func can_prepare_essence_surge(unit: Unit) -> Dictionary:
+	if factions.get(unit.owner) != "undead" or not has_artifact_effect(unit.owner):
+		return {"ok": false, "reason": "нет усиления Артефакта"}
+	if not pending_attack.is_empty():
+		return {"ok": false, "reason": "сначала завершите атаку"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
+	if unit.essence_surged:
+		return {"ok": false, "reason": "Всплеск уже использован этой фигурой"}
+	if unit.acted:
+		return {"ok": false, "reason": "фигура уже выбрала действие вместо атаки"}
+	if not unit.activated:
+		var activation := can_activate(unit)
+		if not activation["ok"]:
+			return activation
+	if essence_of(unit.owner) < essence_surge_cost(unit):
+		return {"ok": false, "reason": "не хватает эссенции для всплеска"}
+	return {"ok": true, "reason": ""}
+
+
+func prepare_essence_surge(unit: Unit) -> Dictionary:
+	var verdict := can_prepare_essence_surge(unit)
+	if not verdict["ok"]:
+		return verdict
+	if not unit.activated:
+		activate(unit)
+	spend_essence(unit.owner, essence_surge_cost(unit))
+	unit.essence_surged = true
+	return {"ok": true, "reason": "Всплеск: +1 к движению и урону, кубик атаки 2–4."}
+
+
+func essence_surge_choice(unit: Unit) -> Dictionary:
+	if unit == null or unit.owner != current_player or unit.turn_finished or winner > 0 or not pending_attack.is_empty():
+		return {}
+	if factions.get(unit.owner) != "undead":
+		return {}
+	var prepare := has_artifact_effect(unit.owner)
+	if prepare:
+		if not can_prepare_essence_surge(unit)["ok"]:
+			return {}
+	elif not unit.can_attack or unit.attacked or unit.acted or not attack_surge_error(unit).is_empty():
+		return {}
+	elif not unit.activated and not can_activate(unit)["ok"]:
+		return {}
+	return {"prepare": prepare, "cost": essence_surge_cost(unit)}
 
 
 ## Атака с усилением биомассой: 1 биомасса = +1 урон, 2 = +1 дальность.
@@ -696,10 +759,11 @@ func attack_with_surge(attacker: Unit, defender: Unit) -> Dictionary:
 	if not verdict["ok"]:
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
 			"wounded": false, "coin": "", "reason": verdict["reason"]}
-	if essence_of(attacker.owner) < 1:
+	var surge_error := attack_surge_error(attacker)
+	if not surge_error.is_empty():
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
-			"wounded": false, "coin": "", "reason": "не хватает эссенции для всплеска"}
-	spend_essence(attacker.owner, 1)
+			"wounded": false, "coin": "", "reason": surge_error}
+	spend_essence(attacker.owner, essence_surge_cost(attacker))
 	attacker.attacked = true
 	return _resolve_attack_strike(attacker, defender, 0, 3)
 
@@ -722,8 +786,10 @@ func declare_attack(attacker: Unit, defender: Unit,
 	var cost := _biomass_attack_cost(damage_boost, range_up)
 	if damage_boost < 0 or damage_boost > 1 + biomass_artifact_bonus(attacker.owner):
 		return {"ok": false, "reason": "превышен предел усиления атаки", "needs_defense": false}
-	if surge and essence_of(attacker.owner) < 1:
-		return {"ok": false, "reason": "не хватает эссенции для всплеска", "needs_defense": false}
+	if surge:
+		var surge_error := attack_surge_error(attacker)
+		if not surge_error.is_empty():
+			return {"ok": false, "reason": surge_error, "needs_defense": false}
 	if cost > 0 and biomass_of(attacker.owner) < cost:
 		return {"ok": false,
 			"reason": "не хватает биомассы: нужно %d, есть %d" % [cost, biomass_of(attacker.owner)],
@@ -731,13 +797,13 @@ func declare_attack(attacker: Unit, defender: Unit,
 	if cost > 0:
 		spend_biomass(attacker.owner, cost)
 	if surge:
-		spend_essence(attacker.owner, 1)
+		spend_essence(attacker.owner, essence_surge_cost(attacker))
 	attacker.attacked = true
 	pending_attack = {
 		"attacker": attacker,
 		"defender": defender,
-		"extra_damage": damage_boost,
-		"min_attack": 3 if surge else 1,
+		"extra_damage": damage_boost + int(attacker.essence_surged),
+		"min_attack": 3 if surge else (2 if attacker.essence_surged else 1),
 	}
 	return {"ok": true, "needs_defense": can_defend_with_biomass(defender) or can_castle_defense(defender), "reason": ""}
 
@@ -1343,6 +1409,8 @@ func can_act(unit: Unit) -> Dictionary:
 		return {"ok": false, "reason": "фигура не активирована: она может только двигаться"}
 	if not has_action(unit):
 		return {"ok": false, "reason": "у фигуры нет действия"}
+	if unit.essence_surged:
+		return {"ok": false, "reason": "Всплеск уже выбран для атаки"}
 	if unit.attacked and not unit.abilities.has("heart_of_elements"):
 		return {"ok": false, "reason": "фигура уже атаковала"}
 	if unit.acted:

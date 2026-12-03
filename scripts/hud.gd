@@ -31,6 +31,7 @@ var _btn_move: TextureButton
 var _btn_attack: TextureButton
 var _btn_action: TextureButton
 var _btn_castle: Button
+var _btn_surge: Button
 var _spell_menu: PopupMenu
 var _stats: PanelContainer
 var _lbl_damage: Label
@@ -124,6 +125,10 @@ func _build_actions() -> void:
 	_btn_castle.name = "Castle"
 	_btn_castle.pressed.connect(func(): grid.choose_castling())
 	_btn_castle.hide()
+	_btn_surge = _boost_button(row, "Всплеск")
+	_btn_surge.name = "EssenceSurge"
+	_btn_surge.pressed.connect(func(): grid.choose_essence_surge())
+	_btn_surge.hide()
 	_actions.visible = false
 
 
@@ -579,6 +584,7 @@ func _refresh_plaque(unit: Unit) -> void:
 		return
 	_update_buttons(unit)
 	_btn_castle.visible = not grid.active_castle_cells().is_empty()
+	_refresh_surge_button()
 	_actions.visible = true
 	_actions.reset_size()
 	_position_plaque(unit)
@@ -603,13 +609,22 @@ func _refresh_network_actions() -> void:
 	var biomass := grid.can_select_network_biomass()
 	_btn_move.visible = biomass
 	_btn_attack.visible = biomass
-	_actions.visible = _btn_action.visible or _btn_castle.visible or biomass
+	_refresh_surge_button()
+	_actions.visible = _btn_action.visible or _btn_castle.visible or _btn_surge.visible or biomass
 	if not _actions.visible:
 		_spell_menu.hide()
 		return
 	_btn_action.disabled = grid.is_spell_activation_pending()
 	_actions.reset_size()
 	_position_plaque_at(grid.network_selection_position())
+
+
+func _refresh_surge_button() -> void:
+	var choice := grid.essence_surge_choice()
+	_btn_surge.visible = not choice.is_empty()
+	if _btn_surge.visible:
+		_btn_surge.text = "Всплеск · %d эсс." % int(choice["cost"])
+		_btn_surge.tooltip_text = "+1 к движению и урону. Кубик атаки 2–4." if choice["prepare"] else "Кубик атаки 3–4."
 
 
 ## Панели биомассы всплывают под плашкой кнопок.
@@ -632,7 +647,7 @@ func _update_buttons(unit: Unit) -> void:
 	# «Действие» показываем только когда оно реализовано у фигуры (cast_spell).
 	var has_action := grid.game.has_action(unit)
 	_btn_action.visible = has_action
-	_btn_action.disabled = unit.turn_finished or unit.attacked or unit.acted
+	_btn_action.disabled = unit.turn_finished or unit.attacked or unit.acted or unit.essence_surged
 
 
 # --- Строка характеристик ----------------------------------------------------
@@ -653,9 +668,10 @@ func _refresh_stats(unit: Unit) -> void:
 	var lianor_attack := game.lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
 	var grove_attack := game.grove_forest_attack_bonus(unit)
 	var armor_total := unit.armor + terrain + aura + unit.armor_boost + lianor_defense
-	var damage_total := unit.damage + lianor_attack + unit.castle_damage_bonus + grove_attack
+	var surge_bonus := int(unit.essence_surged)
+	var damage_total := unit.damage + lianor_attack + unit.castle_damage_bonus + grove_attack + surge_bonus
 
-	_lbl_damage.text = "%d-%d" % [damage_total + 1, damage_total + 4]
+	_lbl_damage.text = "%d-%d" % [damage_total + 1 + surge_bonus, damage_total + 4]
 	_lbl_damage_src.text = "(бонус %d)" % unit.damage
 	if lianor_attack > 0:
 		_lbl_damage_src.text = "(база %d + укреп. %d)" % [unit.damage, lianor_attack]
@@ -663,7 +679,10 @@ func _refresh_stats(unit: Unit) -> void:
 		_lbl_damage_src.text = "(база %d + рокировка %d)" % [unit.damage, unit.castle_damage_bonus]
 	if grove_attack > 0:
 		_lbl_damage_src.text = "(база %d + Артефакт в лесу %d)" % [unit.damage, grove_attack]
-	_lbl_move.text = "%d" % (unit.move + game.lianor_terrain_bonus(unit, Board.TERRAIN_GRASS))
+	if surge_bonus > 0:
+		_lbl_damage_src.text = "(база %d + Всплеск %d)" % [unit.damage, surge_bonus]
+	_lbl_move.text = "%d" % (unit.move + game.lianor_terrain_bonus(unit, Board.TERRAIN_GRASS)
+		+ int(unit.essence_surged and not unit.moved))
 
 	_lbl_armor.text = "%d-%d" % [armor_total + 1, armor_total + 4]
 	var parts: Array[String] = [str(unit.armor)]

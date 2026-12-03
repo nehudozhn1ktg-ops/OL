@@ -232,6 +232,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_move(p, token, game, payload)
 		"attack":
 			_attack(p, token, game, payload)
+		"prepare_surge":
+			_prepare_surge(p, token, game, payload)
 		"castle":
 			_castle(p, token, game, payload)
 		"place_cocoon":
@@ -299,6 +301,23 @@ func _castle(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
+func _prepare_surge(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты фигуры"})
+		return
+	var unit := game.unit_at(_coord(payload["from"]))
+	if unit == null:
+		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
+		return
+	var result := game.prepare_essence_surge(unit)
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	result["kind"] = "surge"
+	_broadcast(token, {"type": "event", "payload": result})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
 func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
 	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
 		_send(p, {"type": "rejected", "reason": "неверные координаты атаки"})
@@ -319,7 +338,8 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	var activate_on_attack := bool(payload.get("activate", false)) and not attacker.activated
 	var damage_boost := _biomass_amount(payload.get("damage_boost", 0), 2)
 	var range_boost = payload.get("range_boost", false)
-	if damage_boost < 0 or not range_boost is bool:
+	var surge = payload.get("surge", false)
+	if damage_boost < 0 or not range_boost is bool or not surge is bool:
 		_send(p, {"type": "rejected", "reason": "неверное усиление атаки"})
 		return
 	var verdict: Dictionary
@@ -330,6 +350,11 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	elif cocoon_target:
 		verdict = game.can_attack_cocoon(attacker, target, not activate_on_attack)
 	else:
+		if surge:
+			var error := game.attack_surge_error(attacker)
+			if not error.is_empty():
+				_send(p, {"type": "rejected", "reason": error})
+				return
 		if not game.can_empower_attack(attacker.owner, damage_boost, range_boost):
 			_send(p, {"type": "rejected", "reason": "усиление атаки недоступно"})
 			return
@@ -357,7 +382,7 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		_broadcast(token, {"type": "event", "payload": {"kind": "cocoon", "reason": outcome["reason"]}})
 		_broadcast(token, {"type": "state", "payload": _state(token)})
 		return
-	var declaration := game.declare_attack(attacker, defender, damage_boost, range_boost)
+	var declaration := game.declare_attack(attacker, defender, damage_boost, range_boost, surge)
 	if not declaration["ok"]:
 		_send(p, {"type": "rejected", "reason": declaration["reason"]})
 		return
@@ -520,10 +545,12 @@ func _state(token: String) -> Dictionary:
 	for u in game.units:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
 			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved,
-			"attacked": u.attacked, "acted": u.acted, "can_cast_spell": u.abilities.has("cast_spell"),
+			"attacked": u.attacked, "acted": u.acted,
+			"can_cast_spell": u.abilities.has("cast_spell") and not u.essence_surged,
 			"can_castle": game.factions.get(u.owner) == "people" and not u.castled and not u.turn_finished
 				and (u.activated or game.can_activate(u)["ok"]),
 			"turn_finished": u.turn_finished,
+			"surge": game.essence_surge_choice(u),
 			"kind": u.kind})
 	var cocoons: Array[Dictionary] = []
 	for player in game.cocoon:
