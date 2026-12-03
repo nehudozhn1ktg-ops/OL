@@ -24,6 +24,7 @@ func _init() -> void:
 	_test_fort_always()
 	_test_data_loads_range()
 	_test_lianor_terrain_bonus()
+	_test_grove_artifact_forest()
 
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -175,3 +176,42 @@ func _test_lianor_terrain_bonus() -> void:
 	_check("бонус укрепления учтён при броске атаки", attack.get("damage") == lianor.damage + 3)
 	game.board.set_terrain(forest, Board.TERRAIN_CAMP)
 	_check("в лагере нет личного бонуса к урону", game.attack_bonus(lianor) == lianor.damage)
+
+
+func _test_grove_artifact_forest() -> void:
+	var board := Board.new()
+	board.build_disk(5)
+	var start := Vector2i(-4, 0)
+	var entry := Vector2i(-3, 0)
+	var exit_forest := Vector2i(3, 0)
+	var finish := Vector2i(3, 1)
+	var blocked := Vector2i(3, -1)
+	for cell in [entry, exit_forest, blocked]:
+		board.set_terrain(cell, Board.TERRAIN_FOREST)
+	var game := Game.new()
+	game.setup(board, Dice.new(7))
+	game.factions = {1: "elves", 2: "people"}
+	var elf := game.add_unit(1, start).configure("pawn", 3, 0, 0)
+	var target := game.add_unit(2, blocked)
+	_check("без Артефакта дальний лес недоступен", not game.reachable(elf).has(exit_forest))
+	game.artifact_effects.append(1)
+	_check("с Артефактом можно войти в лес, перейти и выйти за три клетки",
+		game.reachable(elf).has(finish) and game.can_move(elf, finish)["ok"])
+	_check("двух клеток хватает для входа и перехода, третья нужна для выхода",
+		game.reachable(elf, -1).has(exit_forest) and not game.reachable(elf, -1).has(finish))
+	_check("нельзя прыгнуть в занятый лес", not game.reachable(elf).has(blocked))
+	game.board.artifact_position = exit_forest
+	_check("лес с препятствием не может стать выходом из перехода", not game.can_move(elf, finish)["ok"])
+	game.board.artifact_position = null
+	_check("путь подтверждён как одно движение без активации",
+		game.move_unit(elf, finish) and elf.moved and not elf.activated and elf.coord == finish)
+	_check("на траве бонус урона сразу отсутствует", game.attack_bonus(elf) == 0)
+	game.begin_turn()
+	elf.coord = exit_forest
+	game.activate(elf)
+	game.dice.force([2, 4])
+	_check("из леса Артефакт даёт единицу урона к реальному броску",
+		game.attack(elf, target)["damage"] == 3)
+	game.current_player = 2
+	game.artifact_effects.append(2)
+	_check("другой фракции Артефакт не даёт лесного бонуса", game.attack_bonus(target) == 0)

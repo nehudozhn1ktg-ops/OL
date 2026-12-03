@@ -436,6 +436,7 @@ func _test_artifact_capture_and_release(server: GameServer, clients: Array[GameC
 		var recipients: Array = clients[i].state.get("artifact_effects", [])
 		claimed = claimed and recipients.size() == 1 and int(recipients[0]) == 4
 	_check("четыре клиента видят ранний захват с двух клеток и получателя эффекта", claimed, hint.text)
+	_test_grove_after_capture(server, clients, token, scenes)
 
 	game.current_player = 4
 	game.round_number = 4
@@ -468,6 +469,35 @@ func _test_artifact_capture_and_release(server: GameServer, clients: Array[GameC
 		synced = synced and not grid.board.has_artifact(center) and grid.board.terrain_at(center) == Board.TERRAIN_FORT
 		synced = synced and recipients.map(func(value): return int(value)) == [1, 2, 3, 4]
 	_check("нетронутый Артефакт уходит на рассвете и усиливает всех", synced)
+
+
+func _test_grove_after_capture(server: GameServer, clients: Array[GameClient], token: String,
+		scenes: Array[Node]) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var start := Vector2i(0, 2)
+	var forest := Vector2i(0, 9)
+	var enemy_cell := Vector2i(1, 9)
+	var free := game.unit_at(start) == null and game.unit_at(forest) == null and game.unit_at(enemy_cell) == null
+	_check("подготовлены клетки для сетевого лесного перехода", free)
+	if not free:
+		return
+	var elf := game.add_unit(4, start).configure("pawn", 2, 0, 0)
+	game.add_unit(2, enemy_cell).configure("pawn", 2, 0, 0)
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+	var grid: HexGrid = scenes[3].get_node("HexGrid")
+	grid._click(start)
+	grid._click(forest)
+	_pump(server, clients, 150)
+	_check("после захвата в том же ходу фигура вошла в лес и перешла в дальний лес",
+		elf.coord == forest and elf.moved and not elf.activated and game.activated_count(4) == 1
+		and clients.all(func(client): return _unit_at(client.state, forest.x, forest.y, 4)))
+	game.dice.force([2, 4])
+	grid._click(forest)
+	grid._click(enemy_cell)
+	_pump(server, clients, 150)
+	_check("четыре клиента видят дополнительный урон атаки из леса",
+		elf.attacked and clients.all(func(client): return int(client.events.back().get("damage", 0)) == 3))
 
 
 func _test_castling_after_capture(server: GameServer, clients: Array[GameClient], token: String,

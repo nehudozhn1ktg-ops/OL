@@ -212,9 +212,18 @@ func attack_range(unit: Unit) -> int:
 
 func attack_bonus(unit: Unit) -> int:
 	var bonus: int = unit.damage + unit.castle_damage_bonus + lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
+	bonus += grove_forest_attack_bonus(unit)
 	if unit.abilities.has("fire_damage_bonus") or _has_elemental_ability(unit, "fire_damage_bonus"):
 		bonus += 1
 	return bonus
+
+
+func grove_forest_attack_bonus(unit: Unit) -> int:
+	return int(_has_grove_artifact(unit.owner) and board.terrain_at(unit.coord) == Board.TERRAIN_FOREST)
+
+
+func _has_grove_artifact(player: int) -> bool:
+	return factions.get(player) == "elves" and has_artifact_effect(player)
 
 
 ## Пула передвижения фигуры с учётом пассивок (Вода +1).
@@ -297,7 +306,7 @@ func can_move(unit: Unit, to: Vector2i, extra_move: int = 0) -> Dictionary:
 	if has_cocoon(to):
 		return {"ok": false, "reason": "клетку занимает кокон"}
 	var step: int = move_value(unit) + extra_move
-	if board.distance(unit.coord, to) > step:
+	if board.distance(unit.coord, to) > step and not _has_grove_artifact(unit.owner):
 		return {"ok": false, "reason": "дальше, чем позволяет передвижение (%d)" % step}
 	if not reachable(unit, extra_move).has(to):
 		return {"ok": false, "reason": "нет пути: мешают фигуры, вода или край поля"}
@@ -313,13 +322,21 @@ func reachable(unit: Unit, extra_move: int = 0) -> Array[Vector2i]:
 	var seen := {unit.coord: 0}
 	var cocoon_cells := cocoon.values()
 	var queue: Array = [[unit.coord, 0]]
+	var forest_links_added := not _has_grove_artifact(unit.owner)
 	while not queue.is_empty():
 		var entry: Array = queue.pop_front()
 		var current: Vector2i = entry[0]
 		var dist: int = entry[1]
 		if dist >= step:
 			continue
-		for next in board.neighbors(current):
+		var next_cells := board.neighbors(current)
+		# BFS дошёл до ближайшего леса. Из него любой свободный лес стоит один шаг.
+		if not forest_links_added and board.terrain_at(current) == Board.TERRAIN_FOREST:
+			forest_links_added = true
+			for cell: Vector2i in board.cells:
+				if board.terrain_at(cell) == Board.TERRAIN_FOREST:
+					next_cells.append(cell)
+		for next in next_cells:
 			if seen.has(next):
 				continue
 			if cocoon_cells.has(next) or not board.is_passable(next, unit.traits()):

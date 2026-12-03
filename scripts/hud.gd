@@ -624,8 +624,9 @@ func _refresh_stats(unit: Unit) -> void:
 	var aura := game.aura_defense_bonus(unit)
 	var lianor_defense := game.lianor_terrain_bonus(unit, Board.TERRAIN_FOREST)
 	var lianor_attack := game.lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
+	var grove_attack := game.grove_forest_attack_bonus(unit)
 	var armor_total := unit.armor + terrain + aura + unit.armor_boost + lianor_defense
-	var damage_total := unit.damage + lianor_attack + unit.castle_damage_bonus
+	var damage_total := unit.damage + lianor_attack + unit.castle_damage_bonus + grove_attack
 
 	_lbl_damage.text = "%d-%d" % [damage_total + 1, damage_total + 4]
 	_lbl_damage_src.text = "(бонус %d)" % unit.damage
@@ -633,6 +634,8 @@ func _refresh_stats(unit: Unit) -> void:
 		_lbl_damage_src.text = "(база %d + укреп. %d)" % [unit.damage, lianor_attack]
 	if unit.castle_damage_bonus > 0:
 		_lbl_damage_src.text = "(база %d + рокировка %d)" % [unit.damage, unit.castle_damage_bonus]
+	if grove_attack > 0:
+		_lbl_damage_src.text = "(база %d + Артефакт в лесу %d)" % [unit.damage, grove_attack]
 	_lbl_move.text = "%d" % (unit.move + game.lianor_terrain_bonus(unit, Board.TERRAIN_GRASS))
 
 	_lbl_armor.text = "%d-%d" % [armor_total + 1, armor_total + 4]
