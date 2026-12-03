@@ -20,6 +20,7 @@ func _init() -> void:
 	_test_range_boost()
 	_test_not_enough()
 	_test_move_boost()
+	_test_artifact_biomass()
 
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -168,3 +169,38 @@ func _test_move_boost() -> void:
 	_check("без биомассы отказ", denied["ok"] == false)
 	_check("причина названа", str(denied["reason"]).contains("биомассы"))
 	_check("фигура не двинулась", walker.coord == START)
+func _test_artifact_biomass() -> void:
+	var game := _make_game()
+	game.factions = {1: "infected", 2: "undead"}
+	game.round_number = 2
+	game.board.artifact_position = Vector2i(0, 1)
+	var king := game.add_unit(1, Vector2i(0, 2)).configure("king", 2, 0, 0)
+	var infected := game.add_unit(1, START).configure("pawn", 1, 0, 0)
+	var enemy := game.add_unit(2, Vector2i(1, 0)).configure("pawn", 2, 0, 0)
+	game.biomass[1] = 1
+	game.add_biomass(1, 1)
+	_check("до захвата биомасса начисляется без надбавки", game.biomass_of(1) == 2)
+	game.activate(king)
+	game.dice.force([3])
+	game.attack_artifact(king, Vector2i(0, 1))
+	_check("захват сохраняет имеющийся запас", game.biomass_of(1) == 2)
+	game.add_biomass(1, 2)
+	_check("после захвата то же начисление даёт дополнительную биомассу", game.biomass_of(1) == 5)
+	game.activate(infected)
+	game.dice.force([2, 4])
+	var blow := game.attack_with_biomass(infected, enemy, 2, false)
+	_check("в том же ходу 2 биомассы дают +2 к урону", blow["damage"] == 4 and game.biomass_of(1) == 3)
+	_check("3 биомассы продлевают движение на 3 клетки",
+		game.move_with_biomass(infected, Vector2i(-4, 0), 3)["ok"] and game.biomass_of(1) == 0)
+	game.add_biomass(1, 5)
+	_check("максимум биомассы остаётся 6", game.biomass_of(1) == 6)
+	game.end_turn()
+	enemy.coord = Vector2i(-3, 0)
+	game.activate(enemy)
+	game.declare_attack(enemy, infected)
+	var armor := game.defend_with_biomass(infected, 2)
+	game.dice.force([3, 1])
+	var defense := game.resolve_attack()
+	_check("за 2 биомассы защита отражает удар и бонус сразу исчезает",
+		armor["ok"] and defense["defense"] == 3 and not defense["hit"]
+		and infected.armor_boost == 0 and game.biomass_of(1) == 4)

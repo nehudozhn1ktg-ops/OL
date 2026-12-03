@@ -10,6 +10,7 @@ extends RefCounted
 ## choose_faction / intent / state / event.
 
 const MAX_SEATS := 4
+const DEFENSE_TIMEOUT_MS := 30000
 
 var tcp: TCPServer = null
 ## invite_token -> {seats: {seat:int -> peer_id}}
@@ -46,6 +47,7 @@ func room_count() -> int:
 ## Один шаг сервера: принять новые соединения, разобрать входящие, вычистить
 ## закрытые. Зовётся в цикле (headless server) или из теста.
 func poll() -> void:
+	_expire_defense_waits()
 	while tcp != null and tcp.is_connection_available():
 		var ws := WebSocketPeer.new()
 		ws.accept_stream(tcp.take_connection())
@@ -158,7 +160,8 @@ func _resume_or_register(p: Dictionary, payload: Dictionary) -> void:
 		if payload.has("nick") and str(payload["nick"]) != "":
 			p["nick"] = str(payload["nick"])
 		_save_guest(p)
-	_send(p, {"type": "welcome", "payload": {"guest_id": p["id"], "nick": p["nick"]}})
+	_send(p, {"type": "welcome", "payload": {"guest_id": p["id"], "nick": p["nick"],
+		"next_seq": int(p["seq"]) + 1}})
 	if p["room"] != "" and rooms.has(p["room"]):
 		_send(p, {"type": "seat_assigned", "payload": {"invite_token": p["room"], "player": p["player"]}})
 		if rooms[p["room"]].get("game") != null:
@@ -205,12 +208,23 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 	if game == null:
 		_send(p, {"type": "rejected", "reason": "матч не начат"})
 		return
+	var action := str(payload.get("action", ""))
+	if action == "defend_attack":
+		_defend_attack(p, token, game, payload)
+		return
+	if game.pending_defender() != null:
+		_send(p, {"type": "rejected", "reason": "дождитесь ответа защитника"})
+		return
 	if game.current_player != int(p["player"]):
 		_send(p, {"type": "rejected", "reason": "сейчас ход другого игрока"})
 		return
-	match str(payload.get("action", "")):
+	match action:
 		"end_turn":
+			var artifact_players := game.artifact_effects.size()
 			game.end_turn()
+			if artifact_players < game.artifact_effects.size():
+				_broadcast(token, {"type": "event", "payload": {"kind": "artifact",
+					"reason": "Рассвет пятого раунда. Эффект Артефакта доступен всем."}})
 			_broadcast(token, {"type": "state", "payload": _state(token)})
 		"activate":
 			_activate(p, token, game, payload)
@@ -218,6 +232,26 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_move(p, token, game, payload)
 		"attack":
 			_attack(p, token, game, payload)
+		"prepare_surge":
+			_prepare_surge(p, token, game, payload)
+		"castle":
+			_castle(p, token, game, payload)
+		"place_cocoon":
+			_place_cocoon(p, token, game, payload)
+		"cast_spell":
+			_cast_spell(p, token, game, payload)
+		"nature_energy":
+			var verdict := game.use_nature_energy(game.current_player)
+			if not verdict["ok"]:
+				_send(p, {"type": "rejected", "reason": verdict["reason"]})
+				return
+			_broadcast(token, {"type": "state", "payload": _state(token)})
+		"use_urn_of_souls":
+			var result := game.use_urn_of_souls(int(p["player"]))
+			if result["ok"]:
+				_broadcast(token, {"type": "state", "payload": _state(token)})
+			else:
+				_send(p, {"type": "rejected", "reason": result["reason"]})
 		_:
 			_send(p, {"type": "rejected", "reason": "действие не поддерживается"})
 
@@ -239,30 +273,189 @@ func _move(p: Dictionary, token: String, game: Game, payload: Dictionary) -> voi
 		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
 		return
 	var to := _coord(payload.get("to"))
-	var verdict := game.can_move(unit, to)
+	var boost := _biomass_amount(payload.get("move_boost", 0), 3)
+	if boost < 0:
+		_send(p, {"type": "rejected", "reason": "неверное усиление движения"})
+		return
+	var verdict := game.move_with_biomass(unit, to, boost)
 	if not verdict["ok"]:
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
 		return
-	game.move_unit(unit, to)
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _castle(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты рокировки"})
+		return
+	var unit := game.unit_at(_coord(payload["from"]))
+	if unit == null:
+		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
+		return
+	var result := game.castle(unit, game.unit_at(_coord(payload["target"])))
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	result["kind"] = "castle"
+	_broadcast(token, {"type": "event", "payload": result})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _prepare_surge(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты фигуры"})
+		return
+	var unit := game.unit_at(_coord(payload["from"]))
+	if unit == null:
+		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
+		return
+	var result := game.prepare_essence_surge(unit)
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	result["kind"] = "surge"
+	_broadcast(token, {"type": "event", "payload": result})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
 func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты атаки"})
+		return
 	var attacker := game.unit_at(_coord(payload.get("from")))
-	var defender := game.unit_at(_coord(payload.get("target")))
+	var target := _coord(payload.get("target"))
+	var defender := game.unit_at(target)
 	if attacker == null:
 		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
 		return
-	if defender == null:
+	var cocoon_target := game.has_cocoon(target)
+	var flag_target := game.has_flag(target)
+	var artifact_target := game.board.has_artifact(target)
+	if defender == null and not cocoon_target and not flag_target and not artifact_target:
 		_send(p, {"type": "rejected", "reason": "нет цели на этой клетке"})
 		return
-	var verdict := game.can_attack(attacker, defender)
+	# Клик по цели может активировать фигуру. Проверяем цель до расхода активации.
+	var activate_on_attack := bool(payload.get("activate", false)) and not attacker.activated
+	var damage_boost := _biomass_amount(payload.get("damage_boost", 0), 2)
+	var range_boost = payload.get("range_boost", false)
+	var surge = payload.get("surge", false)
+	if damage_boost < 0 or not range_boost is bool or not surge is bool:
+		_send(p, {"type": "rejected", "reason": "неверное усиление атаки"})
+		return
+	var verdict: Dictionary
+	if artifact_target:
+		verdict = game.can_attack_artifact(attacker, target, not activate_on_attack)
+	elif flag_target:
+		verdict = game.can_attack_flag(attacker, target, not activate_on_attack)
+	elif cocoon_target:
+		verdict = game.can_attack_cocoon(attacker, target, not activate_on_attack)
+	else:
+		if surge:
+			var error := game.attack_surge_error(attacker)
+			if not error.is_empty():
+				_send(p, {"type": "rejected", "reason": error})
+				return
+		if not game.can_empower_attack(attacker.owner, damage_boost, range_boost):
+			_send(p, {"type": "rejected", "reason": "усиление атаки недоступно"})
+			return
+		verdict = game.can_attack(attacker, defender, int(range_boost), not activate_on_attack)
 	if not verdict["ok"]:
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
 		return
-	var blow := game.attack(attacker, defender)
+	if activate_on_attack and not game.activate(attacker):
+		_send(p, {"type": "rejected", "reason": game.can_activate(attacker)["reason"]})
+		return
+	if artifact_target:
+		var outcome := game.attack_artifact(attacker, target)
+		outcome["kind"] = "artifact"
+		_broadcast(token, {"type": "event", "payload": outcome})
+		_broadcast(token, {"type": "state", "payload": _state(token)})
+		return
+	if flag_target:
+		var outcome := game.attack_flag(attacker, target)
+		outcome["kind"] = "flag"
+		_broadcast(token, {"type": "event", "payload": outcome})
+		_broadcast(token, {"type": "state", "payload": _state(token)})
+		return
+	if cocoon_target:
+		var outcome := game.attack_cocoon(attacker, target)
+		_broadcast(token, {"type": "event", "payload": {"kind": "cocoon", "reason": outcome["reason"]}})
+		_broadcast(token, {"type": "state", "payload": _state(token)})
+		return
+	var declaration := game.declare_attack(attacker, defender, damage_boost, range_boost, surge)
+	if not declaration["ok"]:
+		_send(p, {"type": "rejected", "reason": declaration["reason"]})
+		return
+	if declaration["needs_defense"]:
+		_start_defense_window(token)
+		_broadcast(token, {"type": "state", "payload": _state(token)})
+	else:
+		_finish_network_attack(token, game)
+
+
+func _defend_attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	var defender := game.pending_defender()
+	if defender == null:
+		_send(p, {"type": "rejected", "reason": "нет атаки, ожидающей ответа"})
+		return
+	if defender.owner != int(p["player"]):
+		_send(p, {"type": "rejected", "reason": "ответить может только защитник"})
+		return
+	if payload.get("defense_id") != rooms[token].get("defense_id"):
+		_send(p, {"type": "rejected", "reason": "ответ устарел"})
+		return
+	if int(rooms[token]["defense_deadline_ms"]) <= Time.get_ticks_msec():
+		_finish_network_attack(token, game, true)
+		_send(p, {"type": "rejected", "reason": "время ответа истекло"})
+		return
+	if payload.has("castle_target"):
+		if not _valid_coord(payload["castle_target"]):
+			_send(p, {"type": "rejected", "reason": "неверная клетка рокировки"})
+			return
+		var result := game.castle_defense(defender, game.unit_at(_coord(payload["castle_target"])))
+		if not result["ok"]:
+			_send(p, {"type": "rejected", "reason": result["reason"]})
+			return
+		_finish_network_attack(token, game, false, result["reason"])
+		return
+	var legacy_boost = payload.get("boost")
+	var boost := _biomass_amount(payload.get("armor_boost", int(legacy_boost) if legacy_boost is bool else -1), 2)
+	if boost < 0:
+		_send(p, {"type": "rejected", "reason": "нужно выбрать усиление или пропуск"})
+		return
+	if boost > 0:
+		var result := game.defend_with_biomass(defender, boost)
+		if not result["ok"]:
+			_send(p, {"type": "rejected", "reason": result["reason"]})
+			return
+	_finish_network_attack(token, game)
+
+
+func _expire_defense_waits() -> void:
+	var now := Time.get_ticks_msec()
+	for token in rooms:
+		var room: Dictionary = rooms[token]
+		if room.has("defense_deadline_ms") and int(room["defense_deadline_ms"]) <= now:
+			_finish_network_attack(token, room["game"], true)
+
+
+func _finish_network_attack(token: String, game: Game, timed_out: bool = false, defense_note: String = "") -> void:
+	rooms[token].erase("defense_deadline_ms")
+	var blow := game.resolve_attack()
+	if not defense_note.is_empty():
+		blow["reason"] = defense_note + ". " + str(blow.get("reason", ""))
+	if game.pending_defender() != null:
+		_start_defense_window(token)
+	if timed_out:
+		blow["defense_timed_out"] = true
 	_broadcast(token, {"type": "event", "payload": blow})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _start_defense_window(token: String) -> void:
+	var room: Dictionary = rooms[token]
+	room["defense_id"] = int(room.get("defense_id", 0)) + 1
+	room["defense_deadline_ms"] = Time.get_ticks_msec() + DEFENSE_TIMEOUT_MS
 
 
 func _coord(v) -> Vector2i:
@@ -271,22 +464,148 @@ func _coord(v) -> Vector2i:
 	return Vector2i(-999999, -999999)
 
 
+func _valid_coord(value: Variant) -> bool:
+	if not value is Array or value.size() != 2:
+		return false
+	for component in value:
+		if not (component is int or component is float):
+			return false
+		var number := float(component)
+		if not is_finite(number) or absf(number) > 2147483647.0 or number != floorf(number):
+			return false
+	return true
+
+
+func _biomass_amount(value: Variant, maximum: int) -> int:
+	if (value is int or value is float) and value >= 0 and value <= maximum and floorf(float(value)) == value:
+		return int(value)
+	return -1
+
+
+func _place_cocoon(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты кокона"})
+		return
+	var result := game.place_cocoon(int(p["player"]), _coord(payload["target"]))
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	_broadcast(token, {"type": "event", "payload": {"kind": "cocoon", "reason": result["reason"]}})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _cast_spell(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if game.winner != 0:
+		_send(p, {"type": "rejected", "reason": "партия завершена"})
+		return
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты заклинания"})
+		return
+	var caster := game.unit_at(_coord(payload["from"]))
+	if caster == null or caster.owner != int(p["player"]) or not caster.abilities.has("cast_spell"):
+		_send(p, {"type": "rejected", "reason": "на исходной клетке нет вашего Некроманта"})
+		return
+
+	var target := _coord(payload["target"])
+	var spell := str(payload.get("spell", ""))
+	var result: Dictionary
+	match spell:
+		"summon":
+			result = game.summon(caster, str(payload.get("unit_id", "")), target)
+		"resurrect":
+			var fallen: Unit
+			var fallen_id := str(payload.get("fallen_id", ""))
+			for unit in game.graveyard:
+				if unit.owner == caster.owner and str(unit.get_instance_id()) == fallen_id:
+					fallen = unit
+					break
+			result = game.resurrect(caster, fallen, target)
+		"slay":
+			result = game.slay(caster, game.unit_at(target))
+		_:
+			_send(p, {"type": "rejected", "reason": "неизвестное заклинание"})
+			return
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+
+	_broadcast(token, {"type": "event", "payload": {"kind": "spell", "spell": spell,
+		"player": caster.owner, "target": [target.x, target.y], "reason": result["reason"]}})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
 ## Компактное состояние матча для рассылки клиентам.
 func _state(token: String) -> Dictionary:
 	var game: Game = rooms[token]["game"]
+	var urns := {}
+	for player in game.factions:
+		if game.factions[player] == "undead":
+			urns[str(player)] = game.urn_state(player)
 	var units: Array = []
 	for u in game.units:
 		units.append({"owner": u.owner, "q": u.coord.x, "r": u.coord.y,
-			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved})
-	return {
+			"name": u.name_ru, "wounded": u.wounded, "activated": u.activated, "moved": u.moved,
+			"attacked": u.attacked, "acted": u.acted,
+			"can_cast_spell": u.abilities.has("cast_spell") and not u.essence_surged,
+			"can_castle": game.factions.get(u.owner) == "people" and not u.castled and not u.turn_finished
+				and (u.activated or game.can_activate(u)["ok"]),
+			"turn_finished": u.turn_finished,
+			"surge": game.essence_surge_choice(u),
+			"kind": u.kind})
+	var cocoons: Array[Dictionary] = []
+	for player in game.cocoon:
+		var coord: Vector2i = game.cocoon[player]
+		cocoons.append({"owner": int(player), "q": coord.x, "r": coord.y})
+	var flags: Array = []
+	for coord: Vector2i in game.flags:
+		flags.append([coord.x, coord.y])
+	var nature_energy := {}
+	if game.factions.get(game.current_player) == "elves" and game.winner == 0:
+		nature_energy = game.can_use_nature_energy(game.current_player)
+		nature_energy["remaining"] = game.energy_of(game.current_player)
+	var state := {
 		"current_player": game.current_player,
 		"turn_number": game.turn_number,
 		"round_number": game.round_number,
 		"is_day": game.is_day,
 		"winner": game.winner,
 		"scores": game.scores.duplicate(),
+		"nature_energy": nature_energy,
+		"urns": urns,
 		"units": units,
+		"cocoons": cocoons,
+		"flags": flags,
+		"castle_range": game.castle_range(game.current_player),
+		"artifact_effects": game.artifact_effects.duplicate(),
+		"biomass": game.biomass.duplicate(),
+		"biomass_bonus": game.biomass_artifact_bonus(game.current_player),
 	}
+	if game.board.artifact_position != null:
+		var center: Vector2i = game.board.artifact_position
+		state["artifact"] = [center.x, center.y]
+	var current := game.current_player
+	if game.factions.get(current) == "infected" and game.winner == 0:
+		var control := game.can_use_cocoon(current)
+		var placements: Array = []
+		for coord in game.cocoon_placements(current):
+			placements.append([coord.x, coord.y])
+		control["targets"] = placements
+		control["used"] = bool(game.cocoon_used.get(current, false))
+		state["cocoon_control"] = control
+	var defender := game.pending_defender()
+	if defender != null:
+		var choices: Array = []
+		for ally in game.castle_defense_targets(defender):
+			choices.append([ally.coord.x, ally.coord.y])
+		var kind := "explosion" if game.pending_attack.has("blast_damage") else "attack"
+		if not choices.is_empty():
+			kind = "castle"
+		state["pending_defense"] = {"id": rooms[token]["defense_id"], "player": defender.owner,
+			"kind": kind, "castle_targets": choices,
+			"biomass_armor_max": game.max_biomass_defense(defender),
+			"target": [defender.coord.x, defender.coord.y],
+			"remaining_ms": maxi(0, int(rooms[token]["defense_deadline_ms"]) - Time.get_ticks_msec())}
+	return state
 
 
 func _broadcast(token: String, msg: Dictionary) -> void:
@@ -296,7 +615,45 @@ func _broadcast(token: String, msg: Dictionary) -> void:
 
 
 func _send(p: Dictionary, msg: Dictionary) -> void:
+	if msg["type"] == "state":
+		var game: Game = rooms[p["room"]]["game"]
+		var seat := int(p["player"])
+		if game.factions.get(seat) == "undead":
+			var state: Dictionary = msg["payload"].duplicate()
+			state["necromancy"] = _necromancy_state(game, seat)
+			msg = {"type": "state", "payload": state}
 	p["ws"].send_text(JSON.stringify(msg))
+
+
+func _necromancy_state(game: Game, seat: int) -> Dictionary:
+	var summons: Array[Dictionary] = []
+	var definitions: Dictionary = game.summon_defs.get(seat, {})
+	for id in definitions:
+		var definition: Dictionary = definitions[id]
+		summons.append({"id": id, "name": definition["name"], "kind": definition["kind"]})
+	var fallen: Array[Dictionary] = []
+	for unit in game.graveyard:
+		if unit.owner == seat and unit.kind != "king":
+			fallen.append({"id": str(unit.get_instance_id()), "name": unit.name_ru, "kind": unit.kind})
+	var spells := {}
+	if game.current_player == seat and game.winner == 0:
+		for caster in game.units_of(seat):
+			if caster.abilities.has("cast_spell") and game.can_act(caster)["ok"]:
+				spells[str(caster.coord)] = _network_spells(game, caster)
+	return {"essence": game.essence_of(seat), "summons": summons, "fallen": fallen, "spells": spells}
+
+
+func _network_spells(game: Game, caster: Unit) -> Array[Dictionary]:
+	var spells := game.necromancer_spells(caster)
+	for spell in spells:
+		if spell.has("unit"):
+			spell["fallen_id"] = str(spell["unit"].get_instance_id())
+			spell.erase("unit")
+		var targets: Array = []
+		for coord in spell["targets"]:
+			targets.append([coord.x, coord.y])
+		spell["targets"] = targets
+	return spells
 
 
 ## Непредсказуемый invite token: 16 байт из CSPRNG → 32 hex-символа.
