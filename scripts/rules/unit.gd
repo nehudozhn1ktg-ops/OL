@@ -43,6 +43,7 @@ var attacked: bool = false
 var turn_finished: bool = false
 ## Рокировка (люди): фигура уже рокировалась в этот ход (раз за ход).
 var castled: bool = false
+var castle_damage_bonus: int = 0
 
 
 func _init(owner_id: int, at: Vector2i, can_walk_water: bool = false) -> void:
@@ -116,4 +117,5 @@ func reset_turn_state() -> void:
 	acted = false
 	turn_finished = false
 	castled = false
+	castle_damage_bonus = 0
 	mp_left = move

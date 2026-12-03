@@ -211,7 +211,7 @@ func attack_range(unit: Unit) -> int:
 
 
 func attack_bonus(unit: Unit) -> int:
-	var bonus: int = unit.damage + lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
+	var bonus: int = unit.damage + unit.castle_damage_bonus + lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
 	if unit.abilities.has("fire_damage_bonus") or _has_elemental_ability(unit, "fire_damage_bonus"):
 		bonus += 1
 	return bonus
@@ -397,7 +397,11 @@ func swap(unit: Unit, target: Unit) -> Dictionary:
 
 # --- Рокировка (люди, патч 7) ------------------------------------------------
 
-## Активная рокировка: активированная фигура меняется местами с соседней своей.
+func castle_range(player: int) -> int:
+	return 2 if factions.get(player) == "people" and has_artifact_effect(player) else 1
+
+
+## Активная рокировка: фигура меняется местами со своей в пределах дальности.
 ## Раз за ход фигуры, не заменяет атаку/передвижение, доступна только людям.
 func can_castle(unit: Unit, target: Unit) -> Dictionary:
 	var turn := _can_use_unit(unit)
@@ -417,8 +421,10 @@ func can_castle(unit: Unit, target: Unit) -> Dictionary:
 		return {"ok": false, "reason": "нельзя меняться с собой"}
 	if target.owner != unit.owner:
 		return {"ok": false, "reason": "рокировка только со своей фигурой"}
-	if board.distance(unit.coord, target.coord) != 1:
-		return {"ok": false, "reason": "рокировка только с соседней фигурой"}
+	var reach := castle_range(unit.owner)
+	var distance := board.distance(unit.coord, target.coord)
+	if distance < 1 or distance > reach:
+		return {"ok": false, "reason": "цель вне дальности рокировки (%d кл.)" % reach}
 	return {"ok": true, "reason": ""}
 
 
@@ -432,10 +438,12 @@ func castle(unit: Unit, target: Unit) -> Dictionary:
 	unit.coord = target.coord
 	target.coord = a
 	unit.castled = true
+	if has_artifact_effect(unit.owner):
+		unit.castle_damage_bonus = 1
 	return {"ok": true, "reason": "рокировка выполнена"}
 
 
-## Защитная рокировка: можно ли атакуемую фигуру поменять местами с соседней своей
+## Защитная рокировка: можно ли атакуемую фигуру поменять местами со своей
 ## до броска (атака перенаправится).
 func can_castle_defense(defender: Unit) -> bool:
 	return not castle_defense_targets(defender).is_empty()
@@ -445,23 +453,29 @@ func castle_defense_targets(defender: Unit) -> Array[Unit]:
 	var targets: Array[Unit] = []
 	if pending_attack.is_empty() or pending_attack["defender"] != defender:
 		return targets
+	if pending_attack.get("castle_applied", false):
+		return targets
 	if str(factions.get(defender.owner, "")) != "people":
 		return targets
+	var reach := castle_range(defender.owner)
 	for unit in units:
 		if unit.owner != defender.owner or unit == defender:
 			continue
-		if board.distance(unit.coord, defender.coord) == 1:
+		if board.distance(unit.coord, defender.coord) <= reach:
 			targets.append(unit)
 	return targets
 
 
 func castle_defense(defender: Unit, target: Unit) -> Dictionary:
 	if not castle_defense_targets(defender).has(target):
-		return {"ok": false, "reason": "выберите соседнего союзника для защитной рокировки"}
+		return {"ok": false, "reason": "выберите союзника в пределах дальности защитной рокировки"}
 	var a := defender.coord
 	defender.coord = target.coord
 	target.coord = a
 	pending_attack["defender"] = target
+	pending_attack["castle_applied"] = true
+	if has_artifact_effect(defender.owner):
+		target.armor_boost += 1
 	return {"ok": true, "reason": "защитная рокировка: атака перенаправлена"}
 
 

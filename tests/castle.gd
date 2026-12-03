@@ -18,6 +18,7 @@ func _run() -> void:
 	_test_active_castle_order()
 	_test_switching_units()
 	_test_lost_activation()
+	_test_artifact_castling_range()
 	_test_local_scene()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -186,3 +187,44 @@ func _test_lost_activation() -> void:
 	game.move_unit(first, Vector2i(1, 0))
 	_check("гибель от реакции укрепления не возвращает активацию",
 		not game.units.has(first) and game.activate(second) and not game.activate(third))
+
+
+func _test_artifact_castling_range() -> void:
+	var game := _make_game()
+	game.factions[1] = "people"
+	game.factions[2] = "undead"
+	game.round_number = 2
+	game.is_day = false
+	var artifact := Vector2i(1, 0)
+	game.board.artifact_position = artifact
+	var king := game.add_unit(1, Vector2i.ZERO).configure("king", 2, 0, 0)
+	var initiator := game.add_unit(1, Vector2i(-2, 0))
+	var ally := game.add_unit(1, Vector2i(0, -2))
+	var enemy := game.add_unit(2, Vector2i(1, -2))
+	_check("до захвата активная рокировка на две клетки недоступна", not game.can_castle(initiator, ally)["ok"])
+	game.activate(king)
+	game.dice.force([3])
+	_check("король захватил Артефакт первой активацией", game.attack_artifact(king, artifact)["destroyed"])
+	var start := initiator.coord
+	var destination := ally.coord
+	_check("вторая фигура сразу рокируется на две клетки в том же ходу",
+		game.castle(initiator, ally)["ok"] and initiator.coord == destination and ally.coord == start
+		and game.activated_count(1) == 2)
+	_check("усиление урона получает только инициатор активной рокировки",
+		game.attack_bonus(initiator) == initiator.damage + 1 and game.attack_bonus(ally) == ally.damage)
+	game.dice.force([2, 4])
+	var attack := game.attack(initiator, enemy)
+	_check("атака после рокировки получает дополнительный урон",
+		int(attack["damage"]) == 2 + initiator.damage + 1)
+	game.end_turn()
+	_check("после передачи хода усиление урона снимается", game.attack_bonus(initiator) == initiator.damage)
+	game.activate(enemy)
+	game.declare_attack(enemy, initiator)
+	_check("после захвата защитная рокировка тоже доступна на две клетки",
+		game.castle_defense_targets(initiator).has(ally))
+	game.castle_defense(initiator, ally)
+	game.dice.force([2, 1], ["white"])
+	var redirected := game.resolve_attack()
+	_check("броню получает только фигура, принявшая удар после рокировки",
+		int(redirected["defense"]) == 1 + ally.armor + 1 and not redirected["hit"]
+		and initiator.armor_boost == 0 and ally.armor_boost == 0)

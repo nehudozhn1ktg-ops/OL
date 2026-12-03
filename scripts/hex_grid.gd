@@ -419,11 +419,11 @@ func active_castle_cells() -> Array[Vector2i]:
 			return cells
 		if not network_defense().is_empty() or not _network_unit_at(_net_selected).get("can_castle", false):
 			return cells
-		for cell in board.neighbors(_net_selected):
-			if int(_network_unit_at(cell).get("owner", 0)) == client.seat:
+		for cell in board.within_radius(_net_selected, int(client.state.get("castle_range", 1))):
+			if cell != _net_selected and int(_network_unit_at(cell).get("owner", 0)) == client.seat:
 				cells.append(cell)
 	elif selected_unit != null and not pending_defense:
-		for cell in board.neighbors(selected_unit.coord):
+		for cell in board.within_radius(selected_unit.coord, game.castle_range(selected_unit.owner)):
 			if game.can_castle(selected_unit, game.unit_at(cell))["ok"]:
 				cells.append(cell)
 	return cells

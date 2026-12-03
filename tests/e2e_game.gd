@@ -186,6 +186,7 @@ func _test_attack_from_game_scene(server: GameServer, clients: Array[GameClient]
 	_test_flag_from_game_scene(server, clients, token, scenes)
 	_test_castling_from_game_scene(server, clients, token, scenes)
 	_test_artifact_capture_and_release(server, clients, token, scenes)
+	_test_castling_after_capture(server, clients, token, scenes)
 	for scene in scenes:
 		scene.free()
 
@@ -467,3 +468,77 @@ func _test_artifact_capture_and_release(server: GameServer, clients: Array[GameC
 		synced = synced and not grid.board.has_artifact(center) and grid.board.terrain_at(center) == Board.TERRAIN_FORT
 		synced = synced and recipients.map(func(value): return int(value)) == [1, 2, 3, 4]
 	_check("нетронутый Артефакт уходит на рассвете и усиливает всех", synced)
+
+
+func _test_castling_after_capture(server: GameServer, clients: Array[GameClient], token: String,
+		scenes: Array[Node]) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var cells: Array[Vector2i] = []
+	for center: Vector2i in game.board.cells:
+		var candidates: Array[Vector2i] = [center, center + Vector2i(0, 1), center + Vector2i(1, 0),
+			center + Vector2i(3, 0), center + Vector2i(3, -1)]
+		var free := true
+		for cell in candidates:
+			free = free and game.board.terrain_at(cell) == Board.TERRAIN_GRASS and game.unit_at(cell) == null
+		if free:
+			cells = candidates
+			break
+	_check("подготовлены клетки для раннего усиления Ордена", not cells.is_empty())
+	if cells.is_empty():
+		return
+	var king := game.add_unit(3, cells[1]).configure("king", 2, 0, 0)
+	var first := game.add_unit(3, cells[2]).configure("pawn", 2, 0, 0)
+	var ally := game.add_unit(3, cells[3]).configure("pawn", 2, 0, 0)
+	var enemy := game.add_unit(4, cells[4]).configure("pawn", 2, 0, 0)
+	game.current_player = 3
+	game.round_number = 2
+	game.is_day = false
+	game.board.artifact_position = cells[0]
+	game.artifact_effects.clear()
+	game.begin_turn()
+	game.dice.forced_rolls.clear()
+	game.dice.force([3])
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+	var grid: HexGrid = scenes[2].get_node("HexGrid")
+	grid._click(first.coord)
+	_check("до захвата интерфейс не предлагает союзника на двух клетках",
+		not grid.active_castle_cells().has(ally.coord))
+	grid._click(king.coord)
+	grid._click(cells[0])
+	_pump(server, clients, 150)
+	grid._click(first.coord)
+	var button := scenes[2].find_child("Castle", true, false) as Button
+	_check("после захвата в том же ходу интерфейс предлагает рокировку на две клетки",
+		button != null and button.is_visible_in_tree() and grid.active_castle_cells().has(ally.coord))
+	if button != null:
+		button.pressed.emit()
+		grid._click(ally.coord)
+		_pump(server, clients, 150)
+	_check("сервер применил дальнюю активную рокировку после первой активации",
+		first.coord == cells[3] and ally.coord == cells[2] and game.activated_count(3) == 2)
+	game.dice.force([2, 4])
+	grid._click(first.coord)
+	grid._click(enemy.coord)
+	_pump(server, clients, 150)
+	_check("атака после активной рокировки получает +1 к урону на четырёх клиентах",
+		clients.all(func(client): return int(client.events.back().get("damage", 0)) == 3))
+	game.dice.forced_rolls.clear()
+	game.dice.forced_coins.clear()
+	game.dice.force([2, 1], ["white"])
+	clients[2].intent("end_turn")
+	_pump(server, clients, 120)
+	var enemy_grid: HexGrid = scenes[3].get_node("HexGrid")
+	enemy_grid._click(enemy.coord)
+	enemy_grid._click(first.coord)
+	_pump(server, clients, 150)
+	_check("при защите подсвечивается союзник на расстоянии двух клеток",
+		grid.defensive_castle_cells().has(ally.coord))
+	grid._click(ally.coord)
+	_pump(server, clients, 150)
+	_check("сервер применил дальнюю защитную рокировку", ally.coord == cells[3] and game.pending_defender() == null)
+	var same_defense := true
+	for client in clients:
+		var result: Dictionary = client.events.back()
+		same_defense = same_defense and int(result.get("defense", 0)) == 2 and not result.get("hit", true)
+	_check("после защитной рокировки +1 к броне подменившего союзника удерживает удар", same_defense)

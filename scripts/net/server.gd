@@ -530,6 +530,7 @@ func _state(token: String) -> Dictionary:
 		"units": units,
 		"cocoons": cocoons,
 		"flags": flags,
+		"castle_range": game.castle_range(game.current_player),
 		"artifact_effects": game.artifact_effects.duplicate(),
 	}
 	if game.board.artifact_position != null:
