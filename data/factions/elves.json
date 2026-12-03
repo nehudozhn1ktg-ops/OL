@@ -42,7 +42,7 @@
    "damage": 2,
    "move": 3,
    "armor": 4,
-   "range": 2,
+   "range": 1,
    "can_attack": true,
    "abilities": ["melee_attack_only", "counterattack_if_defended_in_melee"],
    "text": "Может атаковать только в ближнем бою. Если защитится от атаки, то контратакует. (только если эту фигуру атаковали в ближнем бою)"
