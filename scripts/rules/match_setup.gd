@@ -6,6 +6,7 @@ extends RefCounted
 
 const MAP_PATH := "res://assets/maps/data/4ffa.json"
 const FACTIONS := ["infected", "undead", "people", "elves"]
+const PLAYABLE_FACTIONS := ["infected", "undead", "people", "elves", "elemental"]
 
 
 ## Клетки-флаги карты в детерминированном порядке.

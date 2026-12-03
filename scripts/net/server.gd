@@ -83,28 +83,34 @@ func _handle(p: Dictionary, raw: String) -> void:
 		"hello":
 			_resume_or_register(p, payload)
 		"create_room":
-			_create_room(p)
+			_create_room(p, str(payload.get("faction", "")))
 		"join_room":
-			_join_room(p, str(payload.get("invite_token", "")))
+			_join_room(p, str(payload.get("invite_token", "")), str(payload.get("faction", "")))
 		"intent":
 			_intent(p, payload)
 		_:
 			_send(p, {"type": "rejected", "reason": "неизвестный тип сообщения"})
 
 
-func _create_room(p: Dictionary) -> void:
+func _create_room(p: Dictionary, faction: String) -> void:
 	if p["room"] != "":
 		_send(p, {"type": "rejected", "reason": "уже в комнате"})
 		return
+	if not faction.is_empty() and not MatchSetup.PLAYABLE_FACTIONS.has(faction):
+		_send(p, {"type": "rejected", "reason": "неизвестная фракция"})
+		return
 	var token := _new_token()
-	rooms[token] = {"seats": {1: p["id"]}, "created": Time.get_ticks_msec()}
+	var choices: Dictionary = {}
+	if not faction.is_empty():
+		choices[1] = faction
+	rooms[token] = {"seats": {1: p["id"]}, "faction_choices": choices, "created": Time.get_ticks_msec()}
 	p["room"] = token
 	p["player"] = 1
 	_save_guest(p)
 	_send(p, {"type": "room_created", "payload": {"invite_token": token, "player": 1}})
 
 
-func _join_room(p: Dictionary, token: String) -> void:
+func _join_room(p: Dictionary, token: String, faction: String) -> void:
 	if p["room"] != "":
 		_send(p, {"type": "rejected", "reason": "уже в комнате"})
 		return
@@ -120,10 +126,20 @@ func _join_room(p: Dictionary, token: String) -> void:
 	if seats.size() >= MAX_SEATS:
 		_send(p, {"type": "rejected", "reason": "комната полна"})
 		return
+	var choices: Dictionary = room["faction_choices"]
+	if not faction.is_empty():
+		if not MatchSetup.PLAYABLE_FACTIONS.has(faction):
+			_send(p, {"type": "rejected", "reason": "неизвестная фракция"})
+			return
+		if choices.values().has(faction):
+			_send(p, {"type": "rejected", "reason": "эта фракция уже выбрана, выберите другую"})
+			return
 	var seat := 1
 	while seats.has(seat):
 		seat += 1
 	seats[seat] = p["id"]
+	if not faction.is_empty():
+		choices[seat] = faction
 	p["room"] = token
 	p["player"] = seat
 	_save_guest(p)
@@ -186,15 +202,29 @@ func _start_match(token: String) -> void:
 	var game := Game.new()
 	game.setup(board, null, MAX_SEATS)
 
-	var faction_ids := {}
-	for seat in range(1, MAX_SEATS + 1):
-		faction_ids[seat] = MatchSetup.FACTIONS[seat - 1]
+	var faction_ids := _assign_factions(room["faction_choices"])
 	MatchSetup.place(game, board, faction_ids)
 	room["game"] = game
 	room["board"] = board
 	room["factions"] = faction_ids
 	_broadcast(token, {"type": "match_started", "payload": {"players": faction_ids}})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _assign_factions(requested: Dictionary) -> Dictionary:
+	var assigned := requested.duplicate()
+	var available: Array = MatchSetup.PLAYABLE_FACTIONS.duplicate()
+	for faction in requested.values():
+		available.erase(faction)
+	for seat in range(1, MAX_SEATS + 1):
+		var default_faction: String = MatchSetup.FACTIONS[seat - 1]
+		if not assigned.has(seat) and available.has(default_faction):
+			assigned[seat] = default_faction
+			available.erase(default_faction)
+	for seat in range(1, MAX_SEATS + 1):
+		if not assigned.has(seat):
+			assigned[seat] = available.pop_front()
+	return assigned
 
 
 ## Намерение хода. Сервер проверяет, что ходит именно этот игрок, и применяет
@@ -585,6 +615,7 @@ func _state(token: String) -> Dictionary:
 		"round_number": game.round_number,
 		"is_day": game.is_day,
 		"winner": game.winner,
+		"factions": game.factions.duplicate(),
 		"scores": game.scores.duplicate(),
 		"nature_energy": nature_energy,
 		"urns": urns,

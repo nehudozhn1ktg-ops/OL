@@ -59,12 +59,12 @@ func resume(nick_: String, guest_id_: int) -> void:
 	send({"type": "hello", "payload": {"nick": nick, "guest_id": guest_id}})
 
 
-func create_room() -> void:
-	send({"type": "create_room"})
+func create_room(faction: String = "") -> void:
+	send({"type": "create_room", "payload": {"faction": faction}})
 
 
-func join_room(token: String) -> void:
-	send({"type": "join_room", "payload": {"invite_token": token}})
+func join_room(token: String, faction: String = "") -> void:
+	send({"type": "join_room", "payload": {"invite_token": token, "faction": faction}})
 
 
 ## Намерение хода: intent("move", {"from": [q,r], "to": [q,r]}).
