@@ -1795,6 +1795,15 @@ func has_artifact_effect(player: int) -> bool:
 	return artifact_effects.has(player)
 
 
+func resolve_ethereald_artifact_at_start() -> void:
+	if board.artifact_position == null or not factions.values().has("elemental"):
+		return
+	board.artifact_position = null
+	for player in range(1, player_count + 1):
+		if factions.get(player) != "elemental":
+			artifact_effects.append(player)
+
+
 func can_attack_artifact(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
 	if not board.has_artifact(coord):
 		return {"ok": false, "reason": "здесь нет Артефакта"}

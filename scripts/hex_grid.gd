@@ -101,6 +101,7 @@ func _setup_local() -> void:
 	game = Game.new()
 	game.setup(board, null, GameConfig.player_count())
 	_place_demo_units()
+	game.resolve_ethereald_artifact_at_start()
 
 
 ## Онлайн-партия (NET-001): исходная карта локальная, объекты и ход — с сервера.

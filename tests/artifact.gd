@@ -13,6 +13,8 @@ func _run() -> void:
 	_test_automatic_release()
 	_test_early_capture()
 	_test_local_capture()
+	_test_ethereald_start()
+	_test_local_ethereald_start()
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
 
@@ -121,3 +123,34 @@ func _test_local_capture() -> void:
 	_check("в локальной партии клик после выбора атаки захватывает Артефакт",
 		unit.attacked and game.has_artifact_effect(1) and board.is_passable(Vector2i.ZERO))
 	scene.free()
+
+
+func _test_ethereald_start() -> void:
+	var board := Board.new()
+	board.load_map("res://assets/maps/data/2x2.json")
+	var center := Vector2i(0, 6)
+	var game := Game.new()
+	game.setup(board, Dice.new(1), 4)
+	MatchSetup.place(game, board, {1: "people", 2: "elemental", 3: "elves", 4: "undead"})
+	_check("с Эфиральдом Артефакт снимается до первого хода",
+		game.round_number == 1 and game.is_day and not board.has_artifact(center)
+		and board.terrain_at(center) == Board.TERRAIN_FORT)
+	_check("усиление у всех остальных мест, включая место союзника",
+		game.artifact_effects == [1, 3, 4] and game.castle_range(1) == 2)
+	for step in 16:
+		game.end_turn()
+	_check("на рассвете пятого раунда получатели не меняются",
+		game.round_number == 5 and game.artifact_effects == [1, 3, 4])
+
+
+func _test_local_ethereald_start() -> void:
+	var original := GameConfig.factions.duplicate()
+	GameConfig.factions = {1: "elemental", 2: "infected", 3: "undead", 4: "elves"}
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	_check("в локальной сцене Эфиральд сразу усиливает остальных",
+		grid.game.artifact_effects == [2, 3, 4] and grid.board.artifact_position == null
+		and grid.game.biomass_artifact_bonus(2) == 1)
+	scene.free()
+	GameConfig.factions = original

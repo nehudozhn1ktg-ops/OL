@@ -45,4 +45,5 @@ static func place(game: Game, board: Board, factions: Dictionary) -> Dictionary:
 		elif faction_ids[player] == "elemental":
 			game.start_shield(player)
 			game.register_fusions(player, FactionData.fusions(FactionData.load_file("res://data/factions/elemental.json")))
+	game.resolve_ethereald_artifact_at_start()
 	return faction_ids
