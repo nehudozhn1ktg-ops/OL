@@ -148,10 +148,10 @@ func _test_each_stop_is_a_new_reaction() -> void:
 	var first := game.add_unit(1, Vector2i(0, 1)).configure("pawn", 2, 0, 0)
 	var second := game.add_unit(1, Vector2i(0, -1)).configure("pawn", 2, 0, 0)
 	game.activate(first)
-	game.activate(second)
 	game.dice.force([1, 4, 1, 4])
 	game.move_unit(first, Vector2i(0, 0))
 	_check("первая реакция", game.last_fort_reactions.size() == 1)
+	game.activate(second)
 	game.move_unit(second, Vector2i(1, 1))
 	_check("вторая реакция", game.last_fort_reactions.size() == 1,
 		"реакций %d" % game.last_fort_reactions.size())
