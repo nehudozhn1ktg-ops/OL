@@ -187,8 +187,9 @@ func _test_blast_defense(game: Game, hud: Hud) -> void:
 	_press_defense(hud, "броня")
 	_pump()
 	var replica := game.unit_at(cell)
+	var gained := Game.BIOMASS_PER_LOSS + game.biomass_artifact_bonus(1)
 	_check("после защиты копия уцелела, потрачена одна биомасса",
-		replica != null and not replica.wounded and game.biomass_of(1) == Game.BIOMASS_PER_LOSS)
+		replica != null and not replica.wounded and game.biomass_of(1) == gained)
 	_check("четыре клиента получили одинаковый итог Взрыва", clients.all(func(client: GameClient):
 		return (client.events.back().get("kind") == "explosion"
 			and int(client.events.back()["damage"]) == 6

@@ -271,11 +271,14 @@ func _move(p: Dictionary, token: String, game: Game, payload: Dictionary) -> voi
 		_send(p, {"type": "rejected", "reason": "нет фигуры на этой клетке"})
 		return
 	var to := _coord(payload.get("to"))
-	var verdict := game.can_move(unit, to)
+	var boost := _biomass_amount(payload.get("move_boost", 0), 3)
+	if boost < 0:
+		_send(p, {"type": "rejected", "reason": "неверное усиление движения"})
+		return
+	var verdict := game.move_with_biomass(unit, to, boost)
 	if not verdict["ok"]:
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
 		return
-	game.move_unit(unit, to)
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
@@ -314,6 +317,11 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		return
 	# Клик по цели может активировать фигуру. Проверяем цель до расхода активации.
 	var activate_on_attack := bool(payload.get("activate", false)) and not attacker.activated
+	var damage_boost := _biomass_amount(payload.get("damage_boost", 0), 2)
+	var range_boost = payload.get("range_boost", false)
+	if damage_boost < 0 or not range_boost is bool:
+		_send(p, {"type": "rejected", "reason": "неверное усиление атаки"})
+		return
 	var verdict: Dictionary
 	if artifact_target:
 		verdict = game.can_attack_artifact(attacker, target, not activate_on_attack)
@@ -322,7 +330,10 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	elif cocoon_target:
 		verdict = game.can_attack_cocoon(attacker, target, not activate_on_attack)
 	else:
-		verdict = game.can_attack(attacker, defender, 0, not activate_on_attack)
+		if not game.can_empower_attack(attacker.owner, damage_boost, range_boost):
+			_send(p, {"type": "rejected", "reason": "усиление атаки недоступно"})
+			return
+		verdict = game.can_attack(attacker, defender, int(range_boost), not activate_on_attack)
 	if not verdict["ok"]:
 		_send(p, {"type": "rejected", "reason": verdict["reason"]})
 		return
@@ -346,7 +357,7 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		_broadcast(token, {"type": "event", "payload": {"kind": "cocoon", "reason": outcome["reason"]}})
 		_broadcast(token, {"type": "state", "payload": _state(token)})
 		return
-	var declaration := game.declare_attack(attacker, defender)
+	var declaration := game.declare_attack(attacker, defender, damage_boost, range_boost)
 	if not declaration["ok"]:
 		_send(p, {"type": "rejected", "reason": declaration["reason"]})
 		return
@@ -382,12 +393,13 @@ func _defend_attack(p: Dictionary, token: String, game: Game, payload: Dictionar
 			return
 		_finish_network_attack(token, game, false, result["reason"])
 		return
-	var boost = payload.get("boost")
-	if not boost is bool:
+	var legacy_boost = payload.get("boost")
+	var boost := _biomass_amount(payload.get("armor_boost", int(legacy_boost) if legacy_boost is bool else -1), 2)
+	if boost < 0:
 		_send(p, {"type": "rejected", "reason": "нужно выбрать усиление или пропуск"})
 		return
-	if boost:
-		var result := game.defend_with_biomass(defender)
+	if boost > 0:
+		var result := game.defend_with_biomass(defender, boost)
 		if not result["ok"]:
 			_send(p, {"type": "rejected", "reason": result["reason"]})
 			return
@@ -437,6 +449,12 @@ func _valid_coord(value: Variant) -> bool:
 		if not is_finite(number) or absf(number) > 2147483647.0 or number != floorf(number):
 			return false
 	return true
+
+
+func _biomass_amount(value: Variant, maximum: int) -> int:
+	if (value is int or value is float) and value >= 0 and value <= maximum and floorf(float(value)) == value:
+		return int(value)
+	return -1
 
 
 func _place_cocoon(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
@@ -532,6 +550,8 @@ func _state(token: String) -> Dictionary:
 		"flags": flags,
 		"castle_range": game.castle_range(game.current_player),
 		"artifact_effects": game.artifact_effects.duplicate(),
+		"biomass": game.biomass.duplicate(),
+		"biomass_bonus": game.biomass_artifact_bonus(game.current_player),
 	}
 	if game.board.artifact_position != null:
 		var center: Vector2i = game.board.artifact_position
@@ -555,6 +575,7 @@ func _state(token: String) -> Dictionary:
 			kind = "castle"
 		state["pending_defense"] = {"id": rooms[token]["defense_id"], "player": defender.owner,
 			"kind": kind, "castle_targets": choices,
+			"biomass_armor_max": game.max_biomass_defense(defender),
 			"target": [defender.coord.x, defender.coord.y],
 			"remaining_ms": maxi(0, int(rooms[token]["defense_deadline_ms"]) - Time.get_ticks_msec())}
 	return state

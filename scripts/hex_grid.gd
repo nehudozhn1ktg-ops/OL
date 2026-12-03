@@ -383,6 +383,13 @@ func select_unit(unit: Unit) -> void:
 
 ## Действие из панели: передвижение / атака / особое действие.
 func choose_action(mode: String) -> void:
+	if client != null:
+		if can_select_network_biomass() and mode in ["move", "attack"]:
+			action_mode = mode
+			attack_boost = {"damage": 0, "range": false}
+			move_boost = 0
+			action_changed.emit(mode)
+		return
 	if selected_unit == null or pending_defense:
 		return
 	if selected_unit.turn_finished:
@@ -554,14 +561,18 @@ func _extra_range() -> int:
 
 ## Усиление атаки биомассой — выбор игрока после нажатия «Атака»:
 ## 1 биомасса = +1 урон, 2 биомассы = +1 дальность.
-func set_attack_boost(damage_up: bool, range_up: bool) -> void:
-	attack_boost = {"damage": damage_up, "range": range_up}
+func set_attack_boost(damage_up: Variant, range_up: bool) -> void:
+	var damage := int(damage_up)
+	attack_boost = {"damage": damage, "range": range_up}
+	if client != null:
+		status.emit("Выберите цель атаки.")
+		return
 	if action_mode != "attack" or selected_unit == null:
 		return
 	attack_targets = game.attackable_targets(selected_unit, _extra_range())
 	var parts: Array[String] = []
-	if damage_up:
-		parts.append("+1 урон")
+	if damage > 0:
+		parts.append("+%d урон" % damage)
 	if range_up:
 		parts.append("+1 дальность")
 	var label := "без усиления" if parts.is_empty() else ", ".join(parts)
@@ -572,7 +583,10 @@ func set_attack_boost(damage_up: bool, range_up: bool) -> void:
 
 ## Усиление передвижения биомассой: 1 биомасса = +1 клетка (на 1 или 2).
 func set_move_boost(extra: int) -> void:
-	move_boost = clampi(extra, 0, 2)
+	move_boost = clampi(extra, 0, 2 + biomass_artifact_bonus())
+	if client != null:
+		status.emit("Выберите клетку для передвижения.")
+		return
 	if action_mode != "move" or selected_unit == null:
 		return
 	legal_cells = game.reachable(selected_unit, move_boost)
@@ -584,7 +598,32 @@ func set_move_boost(extra: int) -> void:
 
 ## Ответ защитника на отложенную атаку: усилить броню биомассой или пропустить,
 ## затем выполнить бросок.
-func choose_defense(boost: bool) -> void:
+func biomass_artifact_bonus() -> int:
+	return int(client.state.get("biomass_bonus", 0)) if client != null else game.biomass_artifact_bonus(game.current_player)
+
+
+func biomass_balance() -> int:
+	if client != null:
+		return int(client.state.get("biomass", {}).get(str(client.seat), 0))
+	return game.biomass_of(game.current_player)
+
+
+func can_select_network_biomass() -> bool:
+	var unit := _network_unit_at(_net_selected)
+	return (int(client.state.get("current_player", 0)) == client.seat
+		and int(unit.get("owner", 0)) == client.seat and not unit.get("turn_finished", false)
+		and network_defense().is_empty() and int(client.state.get("winner", 0)) == 0
+		and biomass_balance() > 0)
+
+
+func max_armor_boost() -> int:
+	if client != null:
+		return int(network_defense().get("biomass_armor_max", 0))
+	return game.max_biomass_defense(game.pending_defender()) if pending_defense else 0
+
+
+func choose_defense(boost: Variant) -> void:
+	var amount := int(boost)
 	if client != null:
 		var defense := network_defense()
 		if int(defense.get("player", 0)) != client.seat or _defense_reply_id != 0:
@@ -592,14 +631,14 @@ func choose_defense(boost: bool) -> void:
 		if network_defense_remaining_ms() == 0:
 			return
 		_defense_reply_id = int(defense["id"])
-		client.intent("defend_attack", {"defense_id": _defense_reply_id, "boost": boost})
+		client.intent("defend_attack", {"defense_id": _defense_reply_id, "armor_boost": amount})
 		network_defense_changed.emit()
 		return
 	if not pending_defense:
 		return
 	var defender := game.pending_defender()
-	if boost and defender != null:
-		var verdict := game.defend_with_biomass(defender)
+	if amount > 0 and defender != null:
+		var verdict := game.defend_with_biomass(defender, amount)
 		if not verdict["ok"]:
 			status.emit(verdict["reason"])
 			return
@@ -647,6 +686,10 @@ func _network_click(coord: Vector2i) -> void:
 		return
 	var clicked := _network_unit_at(coord)
 	if int(clicked.get("owner", 0)) == client.seat:
+		action_mode = ""
+		attack_boost = {"damage": 0, "range": false}
+		move_boost = 0
+		action_changed.emit("")
 		_net_selected = coord
 		network_selection_changed.emit()
 		if can_open_network_spells():
@@ -659,10 +702,11 @@ func _network_click(coord: Vector2i) -> void:
 		var from := [_net_selected.x, _net_selected.y]
 		if clicked.is_empty() and not has_cocoon_at(coord) and not board.has_artifact(coord) \
 				and board.terrain_at(coord) != Board.TERRAIN_FLAG:
-			client.intent("move", {"from": from, "to": [coord.x, coord.y]})
+			client.intent("move", {"from": from, "to": [coord.x, coord.y], "move_boost": move_boost})
 			status.emit("Передвижение отправлено серверу.")
 		else:
-			client.intent("attack", {"from": from, "target": [coord.x, coord.y], "activate": true})
+			client.intent("attack", {"from": from, "target": [coord.x, coord.y], "activate": true,
+				"damage_boost": int(attack_boost.get("damage", 0)), "range_boost": bool(attack_boost.get("range", false))})
 			status.emit("Атака отправлена серверу.")
 		_clear_selection()
 		return
@@ -845,7 +889,7 @@ func _click(coord: Vector2i) -> void:
 
 	if selected_unit != null and clicked != null and action_mode == "attack" and attack_targets.has(clicked):
 		var decl := game.declare_attack(selected_unit, clicked,
-			bool(attack_boost.get("damage", false)), bool(attack_boost.get("range", false)))
+			int(attack_boost.get("damage", 0)), bool(attack_boost.get("range", false)))
 		if not decl["ok"]:
 			status.emit(decl["reason"])
 			return

@@ -187,6 +187,7 @@ func _test_attack_from_game_scene(server: GameServer, clients: Array[GameClient]
 	_test_castling_from_game_scene(server, clients, token, scenes)
 	_test_artifact_capture_and_release(server, clients, token, scenes)
 	_test_castling_after_capture(server, clients, token, scenes)
+	_test_artifact_biomass(server, clients, token, scenes)
 	for scene in scenes:
 		scene.free()
 
@@ -572,3 +573,76 @@ func _test_castling_after_capture(server: GameServer, clients: Array[GameClient]
 		var result: Dictionary = client.events.back()
 		same_defense = same_defense and int(result.get("defense", 0)) == 2 and not result.get("hit", true)
 	_check("после защитной рокировки +1 к броне подменившего союзника удерживает удар", same_defense)
+
+
+func _test_artifact_biomass(server: GameServer, clients: Array[GameClient], token: String,
+		scenes: Array[Node]) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var lane: Array[Vector2i] = []
+	for start: Vector2i in game.board.cells:
+		for direction in Board.DIRECTIONS:
+			lane.clear()
+			for step in 6:
+				var cell := start + direction * step
+				if game.board.terrain_at(cell) != Board.TERRAIN_GRASS or game.unit_at(cell) != null:
+					break
+				lane.append(cell)
+			if lane.size() == 6:
+				break
+		if lane.size() == 6:
+			break
+	_check("подготовлены клетки для усиленной биомассы", lane.size() == 6)
+	if lane.size() != 6:
+		return
+	var infected := game.add_unit(1, lane[0]).configure("pawn", 1, 0, 0)
+	var enemy := game.add_unit(2, lane[5]).configure("pawn", 2, 0, 0)
+	game.current_player = 1
+	game.begin_turn()
+	game.artifact_effects.assign([1])
+	game.biomass[1] = 6
+	game.dice.forced_rolls.clear()
+	game.dice.forced_coins.clear()
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+	var grid: HexGrid = scenes[0].get_node("HexGrid")
+	grid._click(infected.coord)
+	grid.choose_action("move")
+	var movement := scenes[0].find_child("BiomassMoveThree", true, false) as Button
+	_check("доступно сетевое усиление движения на три клетки", movement != null and movement.is_visible_in_tree())
+	if movement == null:
+		return
+	movement.pressed.emit()
+	grid._click(lane[4])
+	_pump(server, clients, 150)
+	_check("сервер списал три биомассы и передвинул фигуру", infected.coord == lane[4] and game.biomass_of(1) == 3)
+
+	grid._click(infected.coord)
+	grid.choose_action("attack")
+	var damage := scenes[0].find_child("BiomassDamageTwo", true, false) as Button
+	_check("доступно сетевое усиление атаки на два урона", damage != null and damage.is_visible_in_tree())
+	if damage == null:
+		return
+	game.dice.force([2, 4])
+	damage.pressed.emit()
+	grid._click(enemy.coord)
+	_pump(server, clients, 150)
+	_check("четыре клиента получили усиленный урон, списано две биомассы",
+		game.biomass_of(1) == 1 and clients.all(func(client): return int(client.events.back().get("damage", 0)) == 4))
+
+	game.add_biomass(1, 1)
+	game.dice.force([3, 1])
+	clients[0].intent("end_turn")
+	_pump(server, clients, 120)
+	var enemy_grid: HexGrid = scenes[1].get_node("HexGrid")
+	enemy_grid._click(enemy.coord)
+	enemy_grid._click(infected.coord)
+	_pump(server, clients, 150)
+	var armor := scenes[0].find_child("BiomassArmorTwo", true, false) as Button
+	_check("в сетевой паузе доступно усиление брони на два", armor != null and armor.is_visible_in_tree())
+	if armor == null:
+		return
+	armor.pressed.emit()
+	_pump(server, clients, 150)
+	_check("четыре клиента видят усиленную защиту, списано две биомассы",
+		game.biomass_of(1) == 1 and not infected.wounded
+		and clients.all(func(client): return int(client.events.back().get("defense", 0)) == 3))

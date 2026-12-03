@@ -47,6 +47,9 @@ var _move_panel: PanelContainer
 var _defend_panel: PanelContainer
 var _defend_title: Label
 var _btn_armor: Button
+var _btn_armor_two: Button
+var _btn_damage_two: Button
+var _btn_move_three: Button
 var _btn_skip_defense: Button
 var _btn_end: Button
 var _btn_nature: Button
@@ -188,6 +191,9 @@ func _build_boost() -> void:
 
 	var boost_damage := _boost_button(column, "−1 биомасса: атака +1")
 	boost_damage.pressed.connect(func(): grid.set_attack_boost(true, false))
+	_btn_damage_two = _boost_button(column, "−2 биомассы: урон +2")
+	_btn_damage_two.name = "BiomassDamageTwo"
+	_btn_damage_two.pressed.connect(func(): grid.set_attack_boost(2, false))
 	var boost_range := _boost_button(column, "−2 биомассы: +1 дальность")
 	boost_range.pressed.connect(func(): grid.set_attack_boost(false, true))
 	var plain := _boost_button(column, "обычная атака")
@@ -225,6 +231,9 @@ func _build_move_boost() -> void:
 	plus_one.pressed.connect(func(): grid.set_move_boost(1))
 	var plus_two := _boost_button(column, "−2 биомассы: +2 клетки")
 	plus_two.pressed.connect(func(): grid.set_move_boost(2))
+	_btn_move_three = _boost_button(column, "−3 биомассы: +3 клетки")
+	_btn_move_three.name = "BiomassMoveThree"
+	_btn_move_three.pressed.connect(func(): grid.set_move_boost(3))
 	var plain := _boost_button(column, "обычное движение")
 	plain.pressed.connect(func(): grid.set_move_boost(0))
 	_move_panel.visible = false
@@ -249,6 +258,9 @@ func _build_defend() -> void:
 
 	_btn_armor = _boost_button(column, "−1 биомасса: броня +1")
 	_btn_armor.pressed.connect(func(): grid.choose_defense(true))
+	_btn_armor_two = _boost_button(column, "−2 биомассы: броня +2")
+	_btn_armor_two.name = "BiomassArmorTwo"
+	_btn_armor_two.pressed.connect(func(): grid.choose_defense(2))
 	_btn_skip_defense = _boost_button(column, "пропустить")
 	_btn_skip_defense.pressed.connect(func(): grid.choose_defense(false))
 	_defend_panel.visible = false
@@ -474,11 +486,12 @@ func _on_tile_hovered_changed(coord: Vector2i, has_hover: bool) -> void:
 
 
 func _on_action_changed(mode: String) -> void:
-	_defend_panel.visible = false
 	if mode == "castle":
 		_actions.hide()
 	if grid.client != null:
+		_update_boost_visibility(mode)
 		return
+	_defend_panel.visible = false
 	if selected != null:
 		_update_buttons(selected)
 	_update_boost_visibility(mode)
@@ -489,6 +502,7 @@ func _on_defense_requested(unit: Unit) -> void:
 	_defend_panel.visible = true
 	var is_castle := not grid.defensive_castle_cells().is_empty()
 	_btn_armor.visible = not is_castle
+	_btn_armor_two.visible = grid.max_armor_boost() >= 2
 	_defend_title.text = "Рокировка: выберите союзника" if is_castle else "Защитник: ответ биомассой"
 	_position_defend_panel(grid.figure_screen_pos(unit), is_castle)
 
@@ -510,6 +524,8 @@ func _refresh_defense_countdown() -> void:
 	var can_reply := not grid.is_defense_reply_pending() and remaining != 0
 	var kind := str(grid.network_defense().get("kind", ""))
 	_btn_armor.visible = kind != "castle"
+	_btn_armor_two.visible = grid.max_armor_boost() >= 2
+	_btn_armor_two.disabled = not can_reply
 	_btn_armor.disabled = not can_reply
 	_btn_skip_defense.disabled = not can_reply
 	if remaining >= 0:
@@ -536,11 +552,19 @@ func _position_defend_panel(pos: Vector2, is_castle: bool = false) -> void:
 func _is_infected() -> bool:
 	if grid == null:
 		return false
+	if grid.client != null:
+		return grid.can_select_network_biomass()
 	return str(grid.faction_ids.get(grid.game.current_player, "")) == "infected"
 
 
 func _update_boost_visibility(mode: String) -> void:
-	var enough := grid != null and grid.game.biomass_of(grid.game.current_player) > 0
+	var biomass := grid.biomass_balance()
+	var enough := biomass > 0
+	var enhanced := grid.biomass_artifact_bonus() > 0
+	_btn_damage_two.visible = enhanced
+	_btn_damage_two.disabled = biomass < 2
+	_btn_move_three.visible = enhanced
+	_btn_move_three.disabled = biomass < 3
 	_boost_panel.visible = mode == "attack" and _is_infected() and enough
 	_move_panel.visible = mode == "move" and _is_infected() and enough
 	if _boost_panel.visible or _move_panel.visible:
@@ -576,7 +600,10 @@ func _position_plaque_at(pos: Vector2) -> void:
 func _refresh_network_actions() -> void:
 	_btn_action.visible = grid.can_open_network_spells()
 	_btn_castle.visible = not grid.active_castle_cells().is_empty()
-	_actions.visible = _btn_action.visible or _btn_castle.visible
+	var biomass := grid.can_select_network_biomass()
+	_btn_move.visible = biomass
+	_btn_attack.visible = biomass
+	_actions.visible = _btn_action.visible or _btn_castle.visible or biomass
 	if not _actions.visible:
 		_spell_menu.hide()
 		return
@@ -703,6 +730,8 @@ func _choose(mode: String) -> void:
 	if grid.client != null:
 		if mode == "action":
 			grid.request_network_spell_menu()
+		else:
+			grid.choose_action(mode)
 		return
 	if mode == "action" and selected != null:
 		if selected.abilities.has("cast_spell"):
@@ -728,6 +757,12 @@ func _show_spell_menu() -> void:
 
 
 func _refresh_resource() -> void:
+	if grid != null and grid.client != null:
+		var biomass: Dictionary = grid.client.state.get("biomass", {})
+		_lbl_resource.visible = biomass.has(str(grid.client.seat))
+		if _lbl_resource.visible:
+			_lbl_resource.text = "Биомасса %d" % grid.biomass_balance()
+		return
 	if grid == null or grid.game == null:
 		_lbl_resource.visible = false
 		return

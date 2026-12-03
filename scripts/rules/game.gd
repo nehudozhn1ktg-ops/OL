@@ -362,7 +362,9 @@ func move_unit(unit: Unit, to: Vector2i, extra_move: int = 0) -> bool:
 
 ## Движение с усилением биомассой: 1 биомасса = +1 клетка (на 1 или 2).
 func move_with_biomass(unit: Unit, to: Vector2i, extra_move: int) -> Dictionary:
-	var extra: int = clampi(extra_move, 0, 2)
+	var extra: int = maxi(0, extra_move)
+	if extra > 2 + biomass_artifact_bonus(unit.owner):
+		return {"ok": false, "reason": "превышен предел усиления движения"}
 	var verdict := can_move(unit, to, extra)
 	if not verdict["ok"]:
 		return verdict
@@ -665,14 +667,18 @@ func attack(attacker: Unit, defender: Unit, bonus: Dictionary = {}) -> Dictionar
 
 ## Атака с усилением биомассой: 1 биомасса = +1 урон, 2 = +1 дальность.
 func attack_with_biomass(attacker: Unit, defender: Unit,
-		damage_up: bool = false, range_up: bool = false) -> Dictionary:
+		damage_up: Variant = false, range_up: bool = false) -> Dictionary:
 	var extra_range := 1 if range_up else 0
 	var verdict := can_attack(attacker, defender, extra_range)
 	if not verdict["ok"]:
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
 			"wounded": false, "coin": "", "reason": verdict["reason"]}
 
-	var cost := (BIOMASS_DAMAGE_COST if damage_up else 0) + (BIOMASS_RANGE_COST if range_up else 0)
+	var damage_boost := int(damage_up)
+	var cost := _biomass_attack_cost(damage_boost, range_up)
+	if damage_boost < 0 or damage_boost > 1 + biomass_artifact_bonus(attacker.owner):
+		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
+			"wounded": false, "coin": "", "reason": "превышен предел усиления атаки"}
 	if biomass_of(attacker.owner) < cost:
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
 			"wounded": false, "coin": "",
@@ -680,7 +686,7 @@ func attack_with_biomass(attacker: Unit, defender: Unit,
 
 	spend_biomass(attacker.owner, cost)
 	attacker.attacked = true
-	return _resolve_attack_strike(attacker, defender, 1 if damage_up else 0)
+	return _resolve_attack_strike(attacker, defender, damage_boost)
 
 
 ## Всплеск эссенции (ADR-011): 1 эссенция — кубик атаки минимум 3. Только атака,
@@ -705,14 +711,17 @@ func attack_with_surge(attacker: Unit, defender: Unit) -> Dictionary:
 ## «атаковал». Сам бросок откладывается до resolve_attack, чтобы защитник успел
 ## ответить биомассой (+1 броня). needs_defense=true — защитнику нужна пауза.
 func declare_attack(attacker: Unit, defender: Unit,
-		damage_up: bool = false, range_up: bool = false, surge: bool = false) -> Dictionary:
+		damage_up: Variant = false, range_up: bool = false, surge: bool = false) -> Dictionary:
 	if not pending_attack.is_empty():
 		return {"ok": false, "reason": "уже объявлена атака — сперва бросок", "needs_defense": false}
 	var extra_range := 1 if range_up else 0
 	var verdict := can_attack(attacker, defender, extra_range)
 	if not verdict["ok"]:
 		return {"ok": false, "reason": verdict["reason"], "needs_defense": false}
-	var cost := (BIOMASS_DAMAGE_COST if damage_up else 0) + (BIOMASS_RANGE_COST if range_up else 0)
+	var damage_boost := int(damage_up)
+	var cost := _biomass_attack_cost(damage_boost, range_up)
+	if damage_boost < 0 or damage_boost > 1 + biomass_artifact_bonus(attacker.owner):
+		return {"ok": false, "reason": "превышен предел усиления атаки", "needs_defense": false}
 	if surge and essence_of(attacker.owner) < 1:
 		return {"ok": false, "reason": "не хватает эссенции для всплеска", "needs_defense": false}
 	if cost > 0 and biomass_of(attacker.owner) < cost:
@@ -727,7 +736,7 @@ func declare_attack(attacker: Unit, defender: Unit,
 	pending_attack = {
 		"attacker": attacker,
 		"defender": defender,
-		"extra_damage": 1 if damage_up else 0,
+		"extra_damage": damage_boost,
 		"min_attack": 3 if surge else 1,
 	}
 	return {"ok": true, "needs_defense": can_defend_with_biomass(defender) or can_castle_defense(defender), "reason": ""}
@@ -743,24 +752,26 @@ func pending_defender() -> Unit:
 ## Может ли защитник отложенной атаки ответить биомассой: +1 броня к этой защите.
 ## Только заражённый (фракция infected) с биомассой, максимум +1 за защиту.
 func can_defend_with_biomass(defender: Unit) -> bool:
+	return max_biomass_defense(defender) > 0
+
+
+func max_biomass_defense(defender: Unit) -> int:
 	if pending_attack.is_empty() or pending_attack["defender"] != defender:
-		return false
+		return 0
 	if str(factions.get(defender.owner, "")) != "infected":
-		return false
-	if biomass_of(defender.owner) < BIOMASS_ARMOR_COST:
-		return false
+		return 0
 	if defender.armor_boost > 0:
-		return false
-	return true
+		return 0
+	return mini(1 + biomass_artifact_bonus(defender.owner), biomass_of(defender.owner) / BIOMASS_ARMOR_COST)
 
 
 ## Защитник тратит 1 биомассу на +1 броню к этой защите (только в ответ на атаку).
-func defend_with_biomass(defender: Unit) -> Dictionary:
-	if not can_defend_with_biomass(defender):
+func defend_with_biomass(defender: Unit, amount: int = 1) -> Dictionary:
+	if amount < 1 or amount > max_biomass_defense(defender):
 		return {"ok": false, "reason": "усиление брони недоступно"}
-	spend_biomass(defender.owner, BIOMASS_ARMOR_COST)
-	defender.armor_boost += 1
-	return {"ok": true, "reason": "броня +1 к этой защите (биомассы %d)" % biomass_of(defender.owner)}
+	spend_biomass(defender.owner, amount * BIOMASS_ARMOR_COST)
+	defender.armor_boost += amount
+	return {"ok": true, "reason": "броня +%d к этой защите (биомассы %d)" % [amount, biomass_of(defender.owner)]}
 
 
 ## Вторая фаза: выполнить отложенный бросок. Если защитник ответил биомассой,
@@ -971,7 +982,8 @@ func biomass_of(player: int) -> int:
 
 
 func add_biomass(player: int, amount: int) -> void:
-	biomass[player] = mini(BIOMASS_MAX, biomass_of(player) + amount)
+	var bonus := biomass_artifact_bonus(player) if amount > 0 else 0
+	biomass[player] = mini(BIOMASS_MAX, biomass_of(player) + amount + bonus)
 
 
 func spend_biomass(player: int, amount: int) -> bool:
@@ -984,9 +996,18 @@ func spend_biomass(player: int, amount: int) -> bool:
 
 
 ## Хватает ли биомассы на усиление атаки (+1 урон / +1 дальность).
-func can_empower_attack(player: int, damage_up: bool, range_up: bool) -> bool:
-	var cost := (BIOMASS_DAMAGE_COST if damage_up else 0) + (BIOMASS_RANGE_COST if range_up else 0)
-	return biomass_of(player) >= cost
+func can_empower_attack(player: int, damage_up: Variant, range_up: bool) -> bool:
+	var damage_boost := int(damage_up)
+	return (damage_boost >= 0 and damage_boost <= 1 + biomass_artifact_bonus(player)
+		and biomass_of(player) >= _biomass_attack_cost(damage_boost, range_up))
+
+
+func biomass_artifact_bonus(player: int) -> int:
+	return int(factions.get(player) == "infected" and has_artifact_effect(player))
+
+
+func _biomass_attack_cost(damage_boost: int, range_up: bool) -> int:
+	return damage_boost * BIOMASS_DAMAGE_COST + (BIOMASS_RANGE_COST if range_up else 0)
 
 
 # --- Эссенция нежити ----------------------------------------------------------
