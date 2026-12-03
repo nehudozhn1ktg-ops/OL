@@ -56,6 +56,7 @@ var _btn_end: Button
 var _btn_nature: Button
 var _btn_urn: Button
 var _btn_cocoon: Button
+var _btn_magic_shield: Button
 ## Подсказка ходит за курсором; на снимке её ставят в заданную точку.
 var _follow_mouse: bool = true
 
@@ -78,6 +79,7 @@ func _ready() -> void:
 	_build_nature_energy()
 	_build_urn()
 	_build_cocoon()
+	_build_magic_shield()
 	_refresh_resource()
 
 
@@ -412,6 +414,28 @@ func _refresh_cocoon() -> void:
 		_btn_cocoon.tooltip_text = str(control["reason"]) if _btn_cocoon.disabled else "Одна фишка за партию"
 
 
+func _build_magic_shield() -> void:
+	_btn_magic_shield = Button.new()
+	_btn_magic_shield.name = "MagicShield"
+	_btn_magic_shield.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_btn_magic_shield.offset_left = -250.0
+	_btn_magic_shield.offset_right = -12.0
+	_btn_magic_shield.offset_top = 58.0
+	_btn_magic_shield.offset_bottom = 96.0
+	_btn_magic_shield.pressed.connect(func(): grid.choose_magic_shield())
+	_btn_magic_shield.hide()
+	add_child(_btn_magic_shield)
+
+
+func _refresh_magic_shield() -> void:
+	var control := grid.shield_control() if grid != null else {}
+	_btn_magic_shield.visible = not control.is_empty()
+	if _btn_magic_shield.visible:
+		_btn_magic_shield.text = "Магический щит · %d" % int(control["remaining"])
+		_btn_magic_shield.disabled = not control["ok"]
+		_btn_magic_shield.tooltip_text = str(control["reason"]) if _btn_magic_shield.disabled else "+2 к броне при следующей защите"
+
+
 func _panel_style(color: Color = Color(0.06, 0.07, 0.09, 0.88)) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = color
@@ -667,7 +691,7 @@ func _refresh_stats(unit: Unit) -> void:
 	var lianor_defense := game.lianor_terrain_bonus(unit, Board.TERRAIN_FOREST)
 	var lianor_attack := game.lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
 	var grove_attack := game.grove_forest_attack_bonus(unit)
-	var armor_total := unit.armor + terrain + aura + unit.armor_boost + lianor_defense
+	var armor_total := unit.armor + terrain + aura + unit.armor_boost + lianor_defense + (2 if unit.shield else 0)
 	var surge_bonus := int(unit.essence_surged)
 	var damage_total := unit.damage + lianor_attack + unit.castle_damage_bonus + grove_attack + surge_bonus
 
@@ -694,6 +718,8 @@ func _refresh_stats(unit: Unit) -> void:
 		parts.append("аура %d" % aura)
 	if unit.armor_boost > 0:
 		parts.append("усиление %d" % unit.armor_boost)
+	if unit.shield:
+		parts.append("щит 2")
 	_lbl_armor_src.text = "(%s)" % " + ".join(parts)
 
 
@@ -813,6 +839,7 @@ func _process(_delta: float) -> void:
 	_refresh_nature_energy()
 	_refresh_urn()
 	_refresh_cocoon()
+	_refresh_magic_shield()
 	if _tooltip.visible and _follow_mouse:
 		var mouse := get_global_mouse_position()
 		var view := get_viewport_rect().size

@@ -238,6 +238,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_castle(p, token, game, payload)
 		"place_cocoon":
 			_place_cocoon(p, token, game, payload)
+		"use_magic_shield":
+			_use_magic_shield(p, token, game, payload)
 		"cast_spell":
 			_cast_spell(p, token, game, payload)
 		"nature_energy":
@@ -482,6 +484,19 @@ func _biomass_amount(value: Variant, maximum: int) -> int:
 	return -1
 
 
+func _use_magic_shield(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверная клетка для щита"})
+		return
+	var result := game.use_shield(int(p["player"]), game.unit_at(_coord(payload["target"])))
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	result["kind"] = "magic_shield"
+	_broadcast(token, {"type": "event", "payload": result})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
 func _place_cocoon(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
 	if not _valid_coord(payload.get("target")):
 		_send(p, {"type": "rejected", "reason": "неверные координаты кокона"})
@@ -550,6 +565,7 @@ func _state(token: String) -> Dictionary:
 			"can_castle": game.factions.get(u.owner) == "people" and not u.castled and not u.turn_finished
 				and (u.activated or game.can_activate(u)["ok"]),
 			"turn_finished": u.turn_finished,
+			"shield": u.shield,
 			"surge": game.essence_surge_choice(u),
 			"kind": u.kind})
 	var cocoons: Array[Dictionary] = []
@@ -579,6 +595,7 @@ func _state(token: String) -> Dictionary:
 		"artifact_effects": game.artifact_effects.duplicate(),
 		"biomass": game.biomass.duplicate(),
 		"biomass_bonus": game.biomass_artifact_bonus(game.current_player),
+		"shield_control": game.shield_control(game.current_player),
 	}
 	if game.board.artifact_position != null:
 		var center: Vector2i = game.board.artifact_position

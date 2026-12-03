@@ -90,6 +90,7 @@ var cocoon: Dictionary = {}
 var cocoon_used: Dictionary = {}
 ## Магический щит Эфиральда: player -> остаток щитов (0–3).
 var shield: Dictionary = {}
+var _shield_used_this_turn := false
 ## Погибшие фигуры — для воскрешения Некромантом (ADR-012).
 var graveyard: Array[Unit] = []
 ## Призываемые фигуры: player -> {unit_id: Dictionary (данные фракционного листа)}.
@@ -1372,12 +1373,44 @@ func spend_shield(player: int) -> bool:
 	return true
 
 
-func use_shield(player: int, unit: Unit) -> Dictionary:
+func _shield_block_reason(player: int) -> String:
+	if player != current_player or factions.get(player) != "elemental" or winner > 0:
+		return "магический щит доступен Эфиральду в свой ход"
+	if not pending_attack.is_empty():
+		return "сначала завершите атаку"
 	if shield_of(player) < 1:
-		return {"ok": false, "reason": "нет магических щитов"}
-	if unit.shield:
-		return {"ok": false, "reason": "щит уже поднят на этой фигуре"}
+		return "нет магических щитов"
+	if _shield_used_this_turn:
+		return "щит уже использован в этот ход"
+	return ""
+
+
+func _can_receive_shield(player: int, unit: Unit) -> bool:
+	return unit != null and unit.owner == player and (unit.elemental or unit.fusion) and not unit.shield
+
+
+func shield_control(player: int) -> Dictionary:
+	if player != current_player or factions.get(player) != "elemental" or winner > 0:
+		return {}
+	var reason := _shield_block_reason(player)
+	var targets: Array = []
+	if reason.is_empty():
+		for unit in units:
+			if _can_receive_shield(player, unit):
+				targets.append([unit.coord.x, unit.coord.y])
+		if targets.is_empty():
+			reason = "нет элементаля или слияния без щита"
+	return {"remaining": shield_of(player), "targets": targets, "ok": reason.is_empty(), "reason": reason}
+
+
+func use_shield(player: int, unit: Unit) -> Dictionary:
+	var reason := _shield_block_reason(player)
+	if not reason.is_empty():
+		return {"ok": false, "reason": reason}
+	if not units.has(unit) or not _can_receive_shield(player, unit):
+		return {"ok": false, "reason": "выберите своего элементаля или слияние без щита"}
 	spend_shield(player)
+	_shield_used_this_turn = true
 	unit.shield = true
 	return {"ok": true, "reason": "щит поднят (+2 к броне для следующей защиты)"}
 
@@ -1836,6 +1869,7 @@ func _add_score(player: int, amount: int) -> void:
 func begin_turn() -> void:
 	_acting_unit = null
 	_removed_activations.clear()
+	_shield_used_this_turn = false
 	for unit in units:
 		unit.reset_turn_state()
 	extra_activations[current_player] = 0

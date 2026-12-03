@@ -189,6 +189,7 @@ func _test_attack_from_game_scene(server: GameServer, clients: Array[GameClient]
 	_test_castling_after_capture(server, clients, token, scenes)
 	_test_artifact_biomass(server, clients, token, scenes)
 	_test_artifact_surge(server, clients, token, scenes)
+	_test_magic_shield(server, clients, token, scenes)
 	for scene in scenes:
 		scene.free()
 
@@ -710,3 +711,67 @@ func _test_artifact_surge(server: GameServer, clients: Array[GameClient], token:
 	_pump(server, clients, 150)
 	_check("базовый сетевой Всплеск применяется при атаке и тратит одну эссенцию",
 		undead.attacked and game.essence_of(2) == 0)
+
+
+func _test_magic_shield(server: GameServer, clients: Array[GameClient], token: String,
+		scenes: Array[Node]) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var cells: Array[Vector2i] = []
+	for cell: Vector2i in game.board.cells:
+		if game.board.terrain_at(cell) != Board.TERRAIN_GRASS or game.unit_at(cell) != null:
+			continue
+		for neighbor in game.board.neighbors(cell):
+			if game.board.terrain_at(neighbor) == Board.TERRAIN_GRASS and game.unit_at(neighbor) == null:
+				cells.append(neighbor)
+		if cells.size() >= 2:
+			cells.push_front(cell)
+			break
+		cells.clear()
+	_check("подготовлены тестовые клетки для сетевого щита", cells.size() >= 3)
+	if cells.size() < 3:
+		return
+	# В тестовой комнате Эфиральд занимает место четвёртого игрока.
+	game.factions[4] = "elemental"
+	game.current_player = 4
+	game.begin_turn()
+	game.start_shield(4)
+	var defender := game.add_unit(4, cells[0]).configure("pawn", 2, 0, 0)
+	defender.elemental = true
+	var attacker := game.add_unit(1, cells[1]).configure("pawn", 2, 0, 0)
+	var fusion := game.add_unit(4, cells[2]).configure("pawn", 2, 0, 0)
+	fusion.fusion = true
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients, 120)
+	var grid: HexGrid = scenes[3].get_node("HexGrid")
+	var hud: Hud = scenes[3].get_node("UI/Hud")
+	hud._refresh_magic_shield()
+	var button := scenes[3].find_child("MagicShield", true, false) as Button
+	_check("кнопка щита доступна в сетевой сцене Эфиральда", button != null and button.is_visible_in_tree())
+	if button == null:
+		return
+	button.pressed.emit()
+	grid._click(defender.coord)
+	_pump(server, clients, 150)
+	_check("четыре клиента видят щит на той же фигуре",
+		game.shield_of(4) == 2 and scenes.all(func(scene): return _grid_has_shield(scene, defender.coord)))
+	clients[3].intent("use_magic_shield", {"target": [fusion.coord.x, fusion.coord.y]})
+	_pump(server, clients, 120)
+	_check("сервер отвергает второй щит в тот же ход", not fusion.shield and game.shield_of(4) == 2)
+
+	game.dice.forced_rolls.clear()
+	game.dice.force([3, 1])
+	clients[3].intent("end_turn")
+	_pump(server, clients, 120)
+	var attack_grid: HexGrid = scenes[0].get_node("HexGrid")
+	attack_grid._click(attacker.coord)
+	attack_grid._click(defender.coord)
+	_pump(server, clients, 150)
+	_check("щит отражает следующий удар и исчезает у всех клиентов",
+		game.shield_of(4) == 2 and not defender.wounded and not defender.shield
+		and clients.all(func(client): return int(client.events.back().get("defense", 0)) == 3)
+		and not scenes.any(func(scene): return _grid_has_shield(scene, defender.coord)))
+
+
+func _grid_has_shield(scene: Node, coord: Vector2i) -> bool:
+	var grid: HexGrid = scene.get_node("HexGrid")
+	return bool(grid._network_unit_at(coord).get("shield", false))

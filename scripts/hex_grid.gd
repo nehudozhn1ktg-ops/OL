@@ -337,6 +337,8 @@ func _draw_unit(unit: Unit) -> void:
 	if unit.wounded:
 		ring = Color("#ff8a4a")
 	draw_arc(center, hex_size * 0.46, 0.0, TAU, 24, ring, 2.0, true)
+	if unit.shield:
+		draw_arc(center, hex_size * 0.54, 0.0, TAU, 32, Color("#79dfff"), 3.0, true)
 	if unit.wounded:
 		# отметка раны — косой крест
 		var d: float = hex_size * 0.2
@@ -354,6 +356,8 @@ func _draw_network_unit(u: Dictionary) -> void:
 	draw_circle(center, hex_size * 0.46, color)
 	var ring := Color("#ff8a4a") if bool(u.get("wounded", false)) else Color(1, 1, 1, 0.85)
 	draw_arc(center, hex_size * 0.46, 0.0, TAU, 24, ring, 2.0, true)
+	if u.get("shield", false):
+		draw_arc(center, hex_size * 0.54, 0.0, TAU, 32, Color("#79dfff"), 3.0, true)
 	if bool(u.get("wounded", false)):
 		var d: float = hex_size * 0.2
 		draw_line(center - Vector2(d, d), center + Vector2(d, d), Color(1, 1, 1, 0.9), 2.0)
@@ -681,6 +685,9 @@ func _network_click(coord: Vector2i) -> void:
 	if action_mode == "cocoon":
 		_place_selected_cocoon(coord)
 		return
+	if action_mode == "magic_shield":
+		_raise_selected_shield(coord)
+		return
 	if action_mode == "castle":
 		_active_castle_at(coord)
 		return
@@ -845,7 +852,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge"]:
+			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge", "magic_shield"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -872,6 +879,8 @@ func _on_network_message(message: Dictionary) -> void:
 			if has_hover:
 				tile_hovered_changed.emit(hovered, true)
 			if action_mode == "cocoon" and not cocoon_control().get("ok", false):
+				_clear_selection()
+			if action_mode == "magic_shield" and not shield_control().get("ok", false):
 				_clear_selection()
 			var defense := network_defense()
 			_sync_network_defense_clock(defense)
@@ -909,6 +918,9 @@ func _click(coord: Vector2i) -> void:
 		return
 	if action_mode == "cocoon":
 		_place_selected_cocoon(coord)
+		return
+	if action_mode == "magic_shield":
+		_raise_selected_shield(coord)
 		return
 	if action_mode == "castle":
 		_active_castle_at(coord)
@@ -1161,6 +1173,40 @@ func _place_selected_cocoon(coord: Vector2i) -> void:
 		_clear_selection()
 	else:
 		var result := game.place_cocoon(game.current_player, coord)
+		if result["ok"]:
+			_clear_selection()
+		status.emit(result["reason"])
+
+
+func shield_control() -> Dictionary:
+	if client != null:
+		if int(client.state.get("current_player", 0)) != client.seat:
+			return {}
+		return client.state.get("shield_control", {})
+	return game.shield_control(game.current_player) if game != null else {}
+
+
+func choose_magic_shield() -> void:
+	var control := shield_control()
+	if not control.get("ok", false):
+		return
+	_clear_selection()
+	action_mode = "magic_shield"
+	for coord in control["targets"]:
+		legal_cells.append(Vector2i(int(coord[0]), int(coord[1])))
+	status.emit("Выберите подсвеченную фигуру для Магического щита.")
+	queue_redraw()
+
+
+func _raise_selected_shield(coord: Vector2i) -> void:
+	if not legal_cells.has(coord):
+		status.emit("Выберите подсвеченного элементаля или слияние.")
+		return
+	if client != null:
+		client.intent("use_magic_shield", {"target": [coord.x, coord.y]})
+		_clear_selection()
+	else:
+		var result := game.use_shield(game.current_player, game.unit_at(coord))
 		if result["ok"]:
 			_clear_selection()
 		status.emit(result["reason"])
