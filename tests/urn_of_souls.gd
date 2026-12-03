@@ -9,7 +9,12 @@ var checks: int = 0
 
 
 func _init() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
 	_test_urn()
+	await _test_urn_button()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
@@ -38,7 +43,10 @@ func _test_urn() -> void:
 	game.factions[1] = "undead"
 	game.start_essence(1)
 	game.add_essence(1, 1)
+	game.begin_turn()
 	_check("эссенция 2 на старте", game.essence_of(1) == 2, "=%d" % game.essence_of(1))
+	game.spend_essence(1, 1)
+	_check("эссенция потрачена до использования урны", game.essence_of(1) == 1)
 
 	var v := game.use_urn_of_souls(1)
 	_check("урна применена", v["ok"])
@@ -53,3 +61,30 @@ func _test_urn() -> void:
 
 	var again := game.use_urn_of_souls(1)
 	_check("повторно нельзя (одноразовая)", again["ok"] == false)
+
+	game = _make_game()
+	game.factions = {1: "people", 2: "undead"}
+	game.start_essence(2)
+	_check("чужая фракция не пользуется урной", not game.use_urn_of_souls(1)["ok"])
+	_check("нежить не пользуется урной вне своего хода", not game.use_urn_of_souls(2)["ok"])
+	game.end_turn()
+	_check("отклонённые действия не потратили урну", game.use_urn_of_souls(2)["ok"])
+
+
+func _test_urn_button() -> void:
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	var hud: Hud = scene.get_node("UI/Hud")
+	await process_frame
+	_check("кнопка скрыта в ход заражённых", not hud._btn_urn.visible)
+	grid.end_turn()
+	await process_frame
+	await process_frame
+	_check("в ход нежити кнопка доступна", hud._btn_urn.visible and not hud._btn_urn.disabled)
+	hud._btn_urn.pressed.emit()
+	await process_frame
+	await process_frame
+	_check("нажатие пополняет эссенцию и отключает кнопку",
+		grid.game.essence_of(2) == 4 and hud._btn_urn.disabled)
+	scene.queue_free()

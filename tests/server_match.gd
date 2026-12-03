@@ -110,6 +110,77 @@ func _test_match() -> void:
 	_check("после 4 ходов снова игрок 1", int(state_last.get("payload", {}).get("current_player", -1)) == 1)
 	_check("раунд 2", int(state_last.get("payload", {}).get("turn_number", -1)) == 2)
 
+	for i in 3:
+		clients[i].send({"type": "intent", "payload": {"action": "end_turn"}})
+		_pump(server, clients, 150)
+	var elf_state: Dictionary = clients[3].last("state").get("payload", {})
+	var energy: Dictionary = elf_state.get("nature_energy", {})
+	_check("начало хода эльфов: два жетона доступны", energy.get("ok") and int(energy.get("remaining", 0)) == 2)
+	clients[3].send({"type": "intent", "payload": {"action": "nature_energy"}})
+	_pump(server, clients, 200)
+	energy = clients[3].last("state").get("payload", {}).get("nature_energy", {})
+	_check("сервер тратит жетон и отмечает применение в этом ходу",
+		int(energy.get("remaining", 0)) == 1 and not energy.get("ok", true))
+	_check("другие клиенты получили ту же энергию", clients[0].last("state").get("payload", {}).get("nature_energy", {}) == energy)
+	clients[3].send({"type": "intent", "payload": {"action": "nature_energy"}})
+	_pump(server, clients, 150)
+	_check("повторное использование в тот же ход отклонено", str(clients[3].last("rejected").get("reason", "")).contains("уже использована"))
+	var activated := 0
+	for unit in elf_state.get("units", []):
+		if int(unit["owner"]) == 4 and activated < 3:
+			clients[3].send({"type": "intent", "payload": {"action": "activate", "from": [unit["q"], unit["r"]]}})
+			activated += 1
+	_pump(server, clients, 200)
+	var active_elves := 0
+	for unit in clients[3].last("state").get("payload", {}).get("units", []):
+		if int(unit["owner"]) == 4 and unit["activated"]:
+			active_elves += 1
+	_check("сервер разрешил третью активацию", active_elves == 3)
+	clients[3].send({"type": "intent", "payload": {"action": "end_turn"}})
+	_pump(server, clients, 120)
+
+	clients[0].send({"type": "intent", "payload": {"action": "use_urn_of_souls"}})
+	_pump(server, clients, 120)
+	_check("сервер отклоняет применение урны людьми или заражёнными",
+		str(clients[0].last("rejected").get("reason", "")).contains("нежит"))
+	clients[0].send({"type": "intent", "payload": {"action": "end_turn"}})
+	_pump(server, clients, 120)
+	clients[1].send({"type": "intent", "payload": {"action": "use_urn_of_souls"}})
+	_pump(server, clients, 120)
+	for i in 4:
+		var urn: Dictionary = clients[i].last("state").get("payload", {}).get("urns", {}).get("2", {})
+		_check("клиент %d: урна потрачена, эссенция 4" % (i + 1),
+			int(urn.get("essence", -1)) == 4 and not urn.get("available", true))
+	clients[1].send({"type": "intent", "payload": {"action": "end_turn"}})
+	_pump(server, clients, 120)
+	var urn: Dictionary = clients[1].last("state").get("payload", {}).get("urns", {}).get("2", {})
+	_check("сервер вернул стартовую эссенцию", int(urn.get("essence", -1)) == 1)
+
+	for i in [2, 3]:
+		clients[i].send({"type": "intent", "payload": {"action": "end_turn"}})
+		_pump(server, clients, 120)
+	var game: Game = server.rooms[token]["game"]
+	for coord in [Vector2i.ZERO, Vector2i(1, 0), Vector2i(0, 1)]:
+		game.board.set_terrain(coord, Board.TERRAIN_GRASS)
+	game.add_unit(1, Vector2i.ZERO)
+	var cocoon_attacker := game.add_unit(2, Vector2i(0, 1))
+	clients[0].send({"type": "intent", "payload": {"action": "place_cocoon", "target": [1, 0]}})
+	_pump(server, clients, 120)
+	_check("сетевой кокон появился у четырёх клиентов", clients.all(func(client: Client):
+		var cocoons: Array = client.last("state").get("payload", {}).get("cocoons", [])
+		return cocoons.size() == 1 and int(cocoons[0].get("owner", 0)) == 1))
+	clients[0].send({"type": "intent", "payload": {"action": "move", "from": [0, 0], "to": [1, 0]}})
+	_pump(server, clients, 120)
+	_check("сервер не разрешает шаг на кокон", str(clients[0].last("rejected").get("reason", "")).contains("кокон"))
+	clients[0].send({"type": "intent", "payload": {"action": "end_turn"}})
+	_pump(server, clients, 120)
+	clients[1].send({"type": "intent", "payload": {
+		"action": "attack", "from": [0, 1], "target": [1, 0], "activate": true}})
+	_pump(server, clients, 120)
+	_check("атака разрушила кокон и потратила действие", game.cocoon.is_empty() and cocoon_attacker.attacked)
+	_check("после разрушения кокон исчез у четырёх клиентов", clients.all(func(client: Client):
+		return client.last("state").get("payload", {}).get("cocoons", []).is_empty()))
+
 	server.stop()
 	for c in clients:
 		c.ws.close()
