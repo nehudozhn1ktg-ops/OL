@@ -1,5 +1,6 @@
 {
  "name": "sym-1x1",
+ "artifact": [0, 0],
  "hex_size": 84.0,
  "cells": [
   {

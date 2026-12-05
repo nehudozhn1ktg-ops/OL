@@ -30,6 +30,11 @@ var _actions: PanelContainer
 var _btn_move: TextureButton
 var _btn_attack: TextureButton
 var _btn_action: TextureButton
+var _btn_castle: Button
+var _btn_surge: Button
+var _btn_fusion: Button
+var _btn_teleport: Button
+var _spell_menu: PopupMenu
 var _stats: PanelContainer
 var _lbl_damage: Label
 var _lbl_damage_src: Label
@@ -43,7 +48,17 @@ var _boost_panel: PanelContainer
 var _move_panel: PanelContainer
 ## Панель ответа защитника: «Броня +1» за биомассу или пропустить (ADR-015).
 var _defend_panel: PanelContainer
+var _defend_title: Label
+var _btn_armor: Button
+var _btn_armor_two: Button
+var _btn_damage_two: Button
+var _btn_move_three: Button
+var _btn_skip_defense: Button
 var _btn_end: Button
+var _btn_nature: Button
+var _btn_urn: Button
+var _btn_cocoon: Button
+var _btn_magic_shield: Button
 ## Подсказка ходит за курсором; на снимке её ставят в заданную точку.
 var _follow_mouse: bool = true
 
@@ -52,12 +67,21 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_build_actions()
+	_spell_menu = PopupMenu.new()
+	_spell_menu.name = "SpellMenu"
+	_spell_menu.id_pressed.connect(func(id: int): grid.choose_spell(
+		_spell_menu.get_item_metadata(_spell_menu.get_item_index(id))))
+	add_child(_spell_menu)
 	_build_stats()
 	_build_boost()
 	_build_move_boost()
 	_build_defend()
 	_build_tooltip()
 	_build_end_turn()
+	_build_nature_energy()
+	_build_urn()
+	_build_cocoon()
+	_build_magic_shield()
 	_refresh_resource()
 
 
@@ -68,6 +92,16 @@ func bind(grid_: HexGrid) -> void:
 	grid.action_changed.connect(_on_action_changed)
 	grid.tile_hovered_changed.connect(_on_tile_hovered_changed)
 	grid.defense_requested.connect(_on_defense_requested)
+	if grid.client != null:
+		grid.network_selection_changed.connect(_refresh_network_actions)
+		grid.network_spell_menu_requested.connect(_show_spell_menu)
+		grid.network_defense_changed.connect(_refresh_network_defense)
+		_btn_move.hide()
+		_btn_attack.hide()
+		_btn_action.tooltip_text = "Заклинания Некроманта"
+		_refresh_network_defense()
+	_refresh_nature_energy()
+	_refresh_starting_fusion()
 
 
 # --- Построение --------------------------------------------------------------
@@ -92,6 +126,22 @@ func _build_actions() -> void:
 	row.add_child(_btn_move)
 	row.add_child(_btn_attack)
 	row.add_child(_btn_action)
+	_btn_castle = _boost_button(row, "Рокировка")
+	_btn_castle.name = "Castle"
+	_btn_castle.pressed.connect(func(): grid.choose_castling())
+	_btn_castle.hide()
+	_btn_fusion = _boost_button(row, "Слияние")
+	_btn_fusion.name = "Fusion"
+	_btn_fusion.pressed.connect(func(): grid.choose_fusion())
+	_btn_fusion.hide()
+	_btn_teleport = _boost_button(row, "Телепортация")
+	_btn_teleport.name = "LavaTeleport"
+	_btn_teleport.pressed.connect(func(): grid.choose_teleport())
+	_btn_teleport.hide()
+	_btn_surge = _boost_button(row, "Всплеск")
+	_btn_surge.name = "EssenceSurge"
+	_btn_surge.pressed.connect(func(): grid.choose_essence_surge())
+	_btn_surge.hide()
 	_actions.visible = false
 
 
@@ -159,6 +209,9 @@ func _build_boost() -> void:
 
 	var boost_damage := _boost_button(column, "−1 биомасса: атака +1")
 	boost_damage.pressed.connect(func(): grid.set_attack_boost(true, false))
+	_btn_damage_two = _boost_button(column, "−2 биомассы: урон +2")
+	_btn_damage_two.name = "BiomassDamageTwo"
+	_btn_damage_two.pressed.connect(func(): grid.set_attack_boost(2, false))
 	var boost_range := _boost_button(column, "−2 биомассы: +1 дальность")
 	boost_range.pressed.connect(func(): grid.set_attack_boost(false, true))
 	var plain := _boost_button(column, "обычная атака")
@@ -166,7 +219,7 @@ func _build_boost() -> void:
 	_boost_panel.visible = false
 
 
-func _boost_button(parent: VBoxContainer, text: String) -> Button:
+func _boost_button(parent: Container, text: String) -> Button:
 	var button := Button.new()
 	button.text = text
 	button.add_theme_font_size_override("font_size", 15)
@@ -196,6 +249,9 @@ func _build_move_boost() -> void:
 	plus_one.pressed.connect(func(): grid.set_move_boost(1))
 	var plus_two := _boost_button(column, "−2 биомассы: +2 клетки")
 	plus_two.pressed.connect(func(): grid.set_move_boost(2))
+	_btn_move_three = _boost_button(column, "−3 биомассы: +3 клетки")
+	_btn_move_three.name = "BiomassMoveThree"
+	_btn_move_three.pressed.connect(func(): grid.set_move_boost(3))
 	var plain := _boost_button(column, "обычное движение")
 	plain.pressed.connect(func(): grid.set_move_boost(0))
 	_move_panel.visible = false
@@ -212,16 +268,19 @@ func _build_defend() -> void:
 	column.add_theme_constant_override("separation", 6)
 	_defend_panel.add_child(column)
 
-	var title := Label.new()
-	title.text = "Защитник: ответ биомассой"
-	title.add_theme_font_size_override("font_size", 16)
-	title.add_theme_color_override("font_color", COLOR_ACCENT)
-	column.add_child(title)
+	_defend_title = Label.new()
+	_defend_title.text = "Защитник: ответ биомассой"
+	_defend_title.add_theme_font_size_override("font_size", 16)
+	_defend_title.add_theme_color_override("font_color", COLOR_ACCENT)
+	column.add_child(_defend_title)
 
-	var armor := _boost_button(column, "−1 биомасса: броня +1")
-	armor.pressed.connect(func(): grid.choose_defense(true))
-	var skip := _boost_button(column, "пропустить")
-	skip.pressed.connect(func(): grid.choose_defense(false))
+	_btn_armor = _boost_button(column, "−1 биомасса: броня +1")
+	_btn_armor.pressed.connect(func(): grid.choose_defense(true))
+	_btn_armor_two = _boost_button(column, "−2 биомассы: броня +2")
+	_btn_armor_two.name = "BiomassArmorTwo"
+	_btn_armor_two.pressed.connect(func(): grid.choose_defense(2))
+	_btn_skip_defense = _boost_button(column, "пропустить")
+	_btn_skip_defense.pressed.connect(func(): grid.choose_defense(false))
 	_defend_panel.visible = false
 
 
@@ -251,6 +310,7 @@ func _build_tooltip() -> void:
 ## Кнопка «Конец хода» — правый верхний угол: на мобильных пробела нет.
 func _build_end_turn() -> void:
 	_btn_end = Button.new()
+	_btn_end.name = "EndTurn"
 	_btn_end.text = "Конец хода"
 	_btn_end.add_theme_font_size_override("font_size", 18)
 	_btn_end.add_theme_color_override("font_color", COLOR_TEXT)
@@ -271,8 +331,145 @@ func _build_end_turn() -> void:
 
 
 func _on_end_turn() -> void:
-	if grid != null:
+	if grid == null:
+		return
+	if grid.starting_fusion_player() != 0:
+		grid.skip_starting_fusion()
+	else:
 		grid.end_turn()
+	_refresh_starting_fusion()
+
+
+func _refresh_starting_fusion() -> void:
+	if grid == null:
+		return
+	var starting := grid.starting_fusion_player() != 0
+	_btn_end.offset_left = -300.0 if starting else -150.0
+	_btn_end.disabled = (starting and not grid.can_choose_starting_fusion()) 		or (grid.client != null and not grid.network_defense().is_empty())
+	if not starting:
+		_btn_end.text = "Конец хода"
+		return
+	_btn_end.text = "Начать без слияния" if grid.can_choose_starting_fusion() else "Эфиральд выбирает слияние"
+	var seconds := grid.starting_fusion_seconds_remaining()
+	if seconds >= 0:
+		_btn_end.text += " · %d с" % seconds
+	_btn_nature.hide()
+	_btn_urn.hide()
+	_btn_cocoon.hide()
+	_btn_magic_shield.hide()
+
+
+func _build_nature_energy() -> void:
+	_btn_nature = Button.new()
+	_btn_nature.name = "NatureEnergy"
+	_btn_nature.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_btn_nature.offset_left = -250.0
+	_btn_nature.offset_right = -12.0
+	_btn_nature.offset_top = 58.0
+	_btn_nature.offset_bottom = 96.0
+	_btn_nature.add_theme_stylebox_override("normal", _panel_style(Color("#1b2230")))
+	_btn_nature.add_theme_stylebox_override("hover", _panel_style(Color("#26344a")))
+	_btn_nature.pressed.connect(_on_nature_energy)
+	_btn_nature.hide()
+	add_child(_btn_nature)
+
+
+func _on_nature_energy() -> void:
+	if _btn_nature.disabled or not _btn_nature.visible:
+		return
+	if grid.client != null:
+		grid.client.intent("nature_energy")
+	else:
+		var verdict := grid.game.use_nature_energy(grid.game.current_player)
+		grid.status.emit(verdict["reason"])
+		_refresh_nature_energy()
+
+
+func _refresh_nature_energy() -> void:
+	if grid == null:
+		return
+	var availability := {}
+	if grid.client != null:
+		var state := grid.client.state
+		if int(state.get("current_player", 0)) == grid.client.seat:
+			availability = state.get("nature_energy", {})
+	else:
+		var player := grid.game.current_player
+		if grid.game.factions.get(player) == "elves" and grid.game.winner == 0:
+			availability = grid.game.can_use_nature_energy(player)
+			availability["remaining"] = grid.game.energy_of(player)
+	_btn_nature.visible = not availability.is_empty()
+	if _btn_nature.visible:
+		_btn_nature.text = "Энергия природы · %d" % int(availability["remaining"])
+		_btn_nature.disabled = not availability["ok"]
+		_btn_nature.tooltip_text = str(availability["reason"]) if _btn_nature.disabled else "+1 активация в этот ход"
+
+
+func _build_urn() -> void:
+	_btn_urn = Button.new()
+	_btn_urn.add_theme_font_size_override("font_size", 16)
+	_btn_urn.tooltip_text = "Один раз за партию. Пополняет эссенцию до максимума. В конце хода вернётся запас с начала хода."
+	_btn_urn.anchor_left = 1.0
+	_btn_urn.anchor_right = 1.0
+	_btn_urn.offset_left = -344.0
+	_btn_urn.offset_right = -158.0
+	_btn_urn.offset_top = 12.0
+	_btn_urn.offset_bottom = 52.0
+	_btn_urn.pressed.connect(func(): grid.use_urn_of_souls())
+	_btn_urn.hide()
+	add_child(_btn_urn)
+
+
+func _refresh_urn() -> void:
+	var urn := grid.urn_state() if grid != null else {}
+	_btn_urn.visible = not urn.is_empty()
+	if _btn_urn.visible:
+		_btn_urn.disabled = not urn["available"]
+		_btn_urn.text = "%s · %d" % ["Урна потрачена" if urn["used"] else "Урна душ", urn["essence"]]
+
+
+func _build_cocoon() -> void:
+	_btn_cocoon = Button.new()
+	_btn_cocoon.name = "Cocoon"
+	_btn_cocoon.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_btn_cocoon.offset_left = -250.0
+	_btn_cocoon.offset_right = -12.0
+	_btn_cocoon.offset_top = 58.0
+	_btn_cocoon.offset_bottom = 96.0
+	_btn_cocoon.pressed.connect(func(): grid.choose_cocoon_placement())
+	_btn_cocoon.hide()
+	add_child(_btn_cocoon)
+
+
+func _refresh_cocoon() -> void:
+	var control := grid.cocoon_control() if grid != null else {}
+	_btn_cocoon.visible = not control.is_empty()
+	if _btn_cocoon.visible:
+		_btn_cocoon.disabled = not control["ok"]
+		_btn_cocoon.text = "Кокон · 0" if control["used"] else "Поставить кокон · 1"
+		_btn_cocoon.tooltip_text = str(control["reason"]) if _btn_cocoon.disabled else "Одна фишка за партию"
+
+
+func _build_magic_shield() -> void:
+	_btn_magic_shield = Button.new()
+	_btn_magic_shield.name = "MagicShield"
+	_btn_magic_shield.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_btn_magic_shield.offset_left = -250.0
+	_btn_magic_shield.offset_right = -12.0
+	_btn_magic_shield.offset_top = 58.0
+	_btn_magic_shield.offset_bottom = 96.0
+	_btn_magic_shield.pressed.connect(func(): grid.choose_magic_shield())
+	_btn_magic_shield.hide()
+	add_child(_btn_magic_shield)
+
+
+func _refresh_magic_shield() -> void:
+	var control := grid.shield_control() if grid != null else {}
+	_btn_magic_shield.visible = not control.is_empty()
+	if _btn_magic_shield.visible:
+		_btn_magic_shield.text = "Магический щит · %d" % int(control["remaining"])
+		_btn_magic_shield.disabled = not control["ok"]
+		_btn_magic_shield.tooltip_text = str(control["reason"]) if _btn_magic_shield.disabled else "+2 к броне при следующей защите"
 
 
 func _panel_style(color: Color = Color(0.06, 0.07, 0.09, 0.88)) -> StyleBoxFlat:
@@ -334,7 +531,8 @@ func _on_selected_changed(unit: Unit) -> void:
 	selected = unit
 	_boost_panel.visible = false
 	_move_panel.visible = false
-	_defend_panel.visible = false
+	if grid.client == null:
+		_defend_panel.visible = false
 	_refresh_plaque(unit)
 	_refresh_stats_display()
 
@@ -353,6 +551,11 @@ func _on_tile_hovered_changed(coord: Vector2i, has_hover: bool) -> void:
 
 
 func _on_action_changed(mode: String) -> void:
+	if mode in ["castle", "fusion", "teleport"]:
+		_actions.hide()
+	if grid.client != null:
+		_update_boost_visibility(mode)
+		return
 	_defend_panel.visible = false
 	if selected != null:
 		_update_buttons(selected)
@@ -360,15 +563,52 @@ func _on_action_changed(mode: String) -> void:
 
 
 func _on_defense_requested(unit: Unit) -> void:
+	_actions.hide()
 	_defend_panel.visible = true
-	_position_defend_panel(unit)
+	var is_castle := not grid.defensive_castle_cells().is_empty()
+	_btn_armor.visible = not is_castle
+	_btn_armor_two.visible = grid.max_armor_boost() >= 2
+	_defend_title.text = "Рокировка: выберите союзника" if is_castle else "Защитник: ответ биомассой"
+	_position_defend_panel(grid.figure_screen_pos(unit), is_castle)
 
 
-func _position_defend_panel(unit: Unit) -> void:
-	var pos := grid.figure_screen_pos(unit)
+func _refresh_network_defense() -> void:
+	var defense := grid.network_defense()
+	_btn_end.disabled = not defense.is_empty()
+	_defend_panel.visible = int(defense.get("player", 0)) == grid.client.seat and not defense.is_empty()
+	if not _defend_panel.visible:
+		return
+	_refresh_defense_countdown()
+	var target: Array = defense["target"]
+	var pos := grid.to_global(grid.hex_to_pixel(Vector2i(int(target[0]), int(target[1]))))
+	_position_defend_panel(pos, defense.get("kind") == "castle")
+
+
+func _refresh_defense_countdown() -> void:
+	var remaining := grid.network_defense_remaining_ms()
+	var can_reply := not grid.is_defense_reply_pending() and remaining != 0
+	var kind := str(grid.network_defense().get("kind", ""))
+	_btn_armor.visible = kind != "castle"
+	_btn_armor_two.visible = grid.max_armor_boost() >= 2
+	_btn_armor_two.disabled = not can_reply
+	_btn_armor.disabled = not can_reply
+	_btn_skip_defense.disabled = not can_reply
+	if remaining >= 0:
+		var title := "Ответ биомассой"
+		if kind == "explosion":
+			title = "Защита от Взрыва"
+		elif kind == "castle":
+			title = "Рокировка: выберите союзника"
+		_defend_title.text = "%s — %d с" % [title, ceili(float(remaining) / 1000.0)]
+
+
+func _position_defend_panel(pos: Vector2, is_castle: bool = false) -> void:
 	var view := get_viewport_rect().size
 	_defend_panel.reset_size()
 	var size: Vector2 = _defend_panel.size
+	if is_castle:
+		_defend_panel.position = Vector2(maxf(8.0, view.x - size.x - 12.0), 58.0)
+		return
 	_defend_panel.position = Vector2(
 		clampf(pos.x + grid.hex_size + 12.0, 8.0, maxf(8.0, view.x - size.x - 8.0)),
 		clampf(pos.y - size.y * 0.5, 8.0, maxf(8.0, view.y - size.y - 8.0)))
@@ -377,11 +617,19 @@ func _position_defend_panel(unit: Unit) -> void:
 func _is_infected() -> bool:
 	if grid == null:
 		return false
+	if grid.client != null:
+		return grid.can_select_network_biomass()
 	return str(grid.faction_ids.get(grid.game.current_player, "")) == "infected"
 
 
 func _update_boost_visibility(mode: String) -> void:
-	var enough := grid != null and grid.game.biomass_of(grid.game.current_player) > 0
+	var biomass := grid.biomass_balance()
+	var enough := biomass > 0
+	var enhanced := grid.biomass_artifact_bonus() > 0
+	_btn_damage_two.visible = enhanced
+	_btn_damage_two.disabled = biomass < 2
+	_btn_move_three.visible = enhanced
+	_btn_move_three.disabled = biomass < 3
 	_boost_panel.visible = mode == "attack" and _is_infected() and enough
 	_move_panel.visible = mode == "move" and _is_infected() and enough
 	if _boost_panel.visible or _move_panel.visible:
@@ -395,19 +643,53 @@ func _refresh_plaque(unit: Unit) -> void:
 		_actions.visible = false
 		return
 	_update_buttons(unit)
+	_btn_castle.visible = not grid.active_castle_cells().is_empty()
+	_btn_fusion.visible = not grid.fusion_cells().is_empty()
+	_btn_teleport.visible = not grid.teleport_cells().is_empty()
+	_refresh_surge_button()
 	_actions.visible = true
 	_actions.reset_size()
 	_position_plaque(unit)
 
 
 func _position_plaque(unit: Unit) -> void:
-	var pos := grid.figure_screen_pos(unit)
+	_position_plaque_at(grid.figure_screen_pos(unit))
+
+
+func _position_plaque_at(pos: Vector2) -> void:
 	var view := get_viewport_rect().size
 	var size := _actions.size
 	var target := pos + Vector2(grid.hex_size + 12.0, -size.y * 0.5)
 	target.x = clampf(target.x, 8.0, maxf(8.0, view.x - size.x - 8.0))
 	target.y = clampf(target.y, 8.0, maxf(8.0, view.y - size.y - 8.0))
 	_actions.position = target
+
+
+func _refresh_network_actions() -> void:
+	_btn_action.visible = grid.can_open_network_spells()
+	_btn_castle.visible = not grid.active_castle_cells().is_empty()
+	_btn_fusion.visible = not grid.fusion_cells().is_empty()
+	_btn_teleport.visible = not grid.teleport_cells().is_empty()
+	var biomass := grid.can_select_network_biomass()
+	_btn_move.visible = biomass
+	_btn_attack.visible = biomass
+	_refresh_surge_button()
+	_actions.visible = _btn_action.visible or _btn_castle.visible or _btn_fusion.visible \
+		or _btn_teleport.visible or _btn_surge.visible or biomass
+	if not _actions.visible:
+		_spell_menu.hide()
+		return
+	_btn_action.disabled = grid.is_spell_activation_pending()
+	_actions.reset_size()
+	_position_plaque_at(grid.network_selection_position())
+
+
+func _refresh_surge_button() -> void:
+	var choice := grid.essence_surge_choice()
+	_btn_surge.visible = not choice.is_empty()
+	if _btn_surge.visible:
+		_btn_surge.text = "Всплеск · %d эсс." % int(choice["cost"])
+		_btn_surge.tooltip_text = "+1 к движению и урону. Кубик атаки 2–4." if choice["prepare"] else "Кубик атаки 3–4."
 
 
 ## Панели биомассы всплывают под плашкой кнопок.
@@ -425,12 +707,12 @@ func _position_boost_panels() -> void:
 
 
 func _update_buttons(unit: Unit) -> void:
-	_btn_move.disabled = unit.moved
-	_btn_attack.disabled = unit.attacked or unit.acted or not unit.can_attack
+	_btn_move.disabled = unit.turn_finished or unit.moved
+	_btn_attack.disabled = unit.turn_finished or unit.attacked or unit.acted or not unit.can_attack
 	# «Действие» показываем только когда оно реализовано у фигуры (cast_spell).
 	var has_action := grid.game.has_action(unit)
 	_btn_action.visible = has_action
-	_btn_action.disabled = unit.attacked or unit.acted
+	_btn_action.disabled = unit.turn_finished or unit.attacked or unit.acted or unit.essence_surged
 
 
 # --- Строка характеристик ----------------------------------------------------
@@ -447,20 +729,38 @@ func _refresh_stats(unit: Unit) -> void:
 	var game: Game = grid.game
 	var terrain := game.terrain_defense_bonus(unit, 1)
 	var aura := game.aura_defense_bonus(unit)
-	var armor_total := unit.armor + terrain + aura + unit.armor_boost
+	var lianor_defense := game.lianor_terrain_bonus(unit, Board.TERRAIN_FOREST)
+	var lianor_attack := game.lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
+	var grove_attack := game.grove_forest_attack_bonus(unit)
+	var armor_total := unit.armor + terrain + aura + unit.armor_boost + lianor_defense + (2 if unit.shield else 0)
+	var surge_bonus := int(unit.essence_surged)
+	var damage_total := unit.damage + lianor_attack + unit.castle_damage_bonus + grove_attack + surge_bonus
 
-	_lbl_damage.text = "%d-%d" % [unit.damage + 1, unit.damage + 4]
+	_lbl_damage.text = "%d-%d" % [damage_total + 1 + surge_bonus, damage_total + 4]
 	_lbl_damage_src.text = "(бонус %d)" % unit.damage
-	_lbl_move.text = "%d" % unit.move
+	if lianor_attack > 0:
+		_lbl_damage_src.text = "(база %d + укреп. %d)" % [unit.damage, lianor_attack]
+	if unit.castle_damage_bonus > 0:
+		_lbl_damage_src.text = "(база %d + рокировка %d)" % [unit.damage, unit.castle_damage_bonus]
+	if grove_attack > 0:
+		_lbl_damage_src.text = "(база %d + Артефакт в лесу %d)" % [unit.damage, grove_attack]
+	if surge_bonus > 0:
+		_lbl_damage_src.text = "(база %d + Всплеск %d)" % [unit.damage, surge_bonus]
+	_lbl_move.text = "%d" % (unit.move + game.lianor_terrain_bonus(unit, Board.TERRAIN_GRASS)
+		+ int(unit.essence_surged and not unit.moved))
 
 	_lbl_armor.text = "%d-%d" % [armor_total + 1, armor_total + 4]
 	var parts: Array[String] = [str(unit.armor)]
 	if terrain > 0:
 		parts.append("%s %d" % [grid.terrain_name(game.board.terrain_at(unit.coord)), terrain])
+	if lianor_defense > 0:
+		parts.append("Лианор %d" % lianor_defense)
 	if aura > 0:
 		parts.append("аура %d" % aura)
 	if unit.armor_boost > 0:
 		parts.append("усиление %d" % unit.armor_boost)
+	if unit.shield:
+		parts.append("щит 2")
 	_lbl_armor_src.text = "(%s)" % " + ".join(parts)
 
 
@@ -497,6 +797,11 @@ func _figure_lines(unit: Unit) -> Array[String]:
 
 
 func _tile_lines(coord: Vector2i) -> Array[String]:
+	if grid.board.has_artifact(coord):
+		return ["Артефакт", "Атакуется с первой ночи. Для захвата нужна 4, королю достаточно 3.",
+			"Если Артефакт останется на поле к пятому раунду, эффект получат все."]
+	if grid.has_cocoon_at(coord):
+		return ["Кокон Заражённых", "Занимает клетку. Уничтожается атакой с соседней клетки."]
 	var terrain := grid.board.terrain_at(coord)
 	var lines: Array[String] = ["Клетка: %s" % grid.terrain_name(terrain)]
 	var effect := grid.terrain_effect(terrain)
@@ -508,13 +813,42 @@ func _tile_lines(coord: Vector2i) -> Array[String]:
 func _choose(mode: String) -> void:
 	if grid == null:
 		return
+	if grid.client != null:
+		if mode == "action":
+			grid.request_network_spell_menu()
+		else:
+			grid.choose_action(mode)
+		return
 	if mode == "action" and selected != null:
-		grid.status.emit(selected.ability_text)
+		if selected.abilities.has("cast_spell"):
+			_show_spell_menu()
+		else:
+			grid.status.emit(selected.ability_text)
 		return
 	grid.choose_action(mode)
 
 
+func _show_spell_menu() -> void:
+	var spells := grid.necromancer_spells()
+	if spells.is_empty():
+		return
+	_spell_menu.clear()
+	for spell in spells:
+		var index := _spell_menu.item_count
+		_spell_menu.add_item("%s (%d эсс.)" % [spell["label"], spell["cost"]])
+		_spell_menu.set_item_metadata(index, spell)
+		_spell_menu.set_item_disabled(index, not spell["available"])
+	var position_below := _actions.get_screen_position() + Vector2(0.0, _actions.size.y + 4.0)
+	_spell_menu.popup(Rect2i(Vector2i(position_below), Vector2i(280, 0)))
+
+
 func _refresh_resource() -> void:
+	if grid != null and grid.client != null:
+		var biomass: Dictionary = grid.client.state.get("biomass", {})
+		_lbl_resource.visible = biomass.has(str(grid.client.seat))
+		if _lbl_resource.visible:
+			_lbl_resource.text = "Биомасса %d" % grid.biomass_balance()
+		return
 	if grid == null or grid.game == null:
 		_lbl_resource.visible = false
 		return
@@ -540,7 +874,14 @@ func show_tooltip_at(unit: Unit, at: Vector2) -> void:
 
 
 func _process(_delta: float) -> void:
+	if grid != null and grid.client != null and _defend_panel.visible:
+		_refresh_defense_countdown()
 	_refresh_resource()
+	_refresh_nature_energy()
+	_refresh_urn()
+	_refresh_cocoon()
+	_refresh_magic_shield()
+	_refresh_starting_fusion()
 	if _tooltip.visible and _follow_mouse:
 		var mouse := get_global_mouse_position()
 		var view := get_viewport_rect().size
