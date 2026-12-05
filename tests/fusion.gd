@@ -189,11 +189,15 @@ func _test_starting_fusion_from_scene() -> void:
 	grid._click(fire.coord)
 	_check("подсвечен дальний свой элементаль и исключён чужой",
 		grid.legal_cells.has(earth.coord) and not grid.legal_cells.has(first_player.coord))
+	grid.has_hover = true
+	grid.hovered = earth.coord
+	grid.hovered_unit = earth
 	grid._click(earth.coord)
 	var fusion := game.unit_at(earth.coord)
 	_check("две дальние фигуры слились на клетке второй без затрат активации",
 		fusion != null and fusion.unit_id == "lava" and not game.units.has(fire)
 		and not fusion.activated and game.activated_count(2) == 0)
+	_check("подсказка под курсором получает созданное слияние", grid.hovered_unit == fusion)
 	_check("выбор больше не предлагают, первый игрок может начать ход",
 		game.starting_fusion_player == 0 and game.can_activate(first_player)["ok"])
 	scene.free()

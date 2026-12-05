@@ -738,7 +738,7 @@ func _refresh_stats_display() -> void:
 
 
 func _refresh_stats(unit: Unit) -> void:
-	if unit == null:
+	if unit == null or grid.starting_fusion_player() != 0:
 		_stats.visible = false
 		return
 	_stats.visible = true

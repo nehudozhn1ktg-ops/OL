@@ -504,6 +504,9 @@ func _starting_fusion_click(coord: Vector2i) -> void:
 			var result := game.starting_fusion(selected_unit, game.unit_at(coord))
 			status.emit(str(result["reason"]))
 		_clear_selection()
+		if client == null and has_hover:
+			hovered_unit = game.unit_at(hovered)
+			unit_hovered_changed.emit(hovered_unit)
 		return
 
 	var targets: Array = []
