@@ -15,6 +15,7 @@ func _init() -> void:
 	_test_second_wound_kills()
 	_test_attack_rules()
 	_test_points()
+	_test_minimum_damage()
 
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -36,6 +37,25 @@ func _make_game(dice: Dice = null) -> Game:
 	var game := Game.new()
 	game.setup(board, dice if dice != null else Dice.new(12345))
 	return game
+
+
+func _test_minimum_damage() -> void:
+	var game := _make_game()
+	var attacker := game.add_unit(1, Vector2i.ZERO).configure("pawn", 2, -2, 0)
+	var defender := game.add_unit(2, Vector2i(1, 0))
+	game.activate(attacker)
+	game.dice.force([1, 2])
+	var blow := game.attack(attacker, defender)
+	_check("урон выполненного удара минимум 1", blow["damage"] == 1)
+	_check("броня по-прежнему может выдержать удар", not blow["hit"] and not defender.wounded)
+
+	game = _make_game()
+	attacker = game.add_unit(1, Vector2i.ZERO).configure("pawn", 2, -1, 0)
+	defender = game.add_unit(2, Vector2i(1, 0))
+	game.activate(attacker)
+	game.dice.force([1, 2])
+	blow = game.attack(attacker, defender, {"damage": 2})
+	_check("нижняя граница применяется после усиления", blow["damage"] == 2)
 
 
 func _test_bonuses() -> void:
@@ -124,12 +144,12 @@ func _test_second_wound_kills() -> void:
 	var second := game.add_unit(1, Vector2i(2, 0)).configure("pawn", 2, 1, 0)
 	var victim := game.add_unit(2, Vector2i(1, 0)).configure("pawn", 2, 0, 0)
 	game.activate(first)
-	game.activate(second)
 
 	dice.force([4, 1], ["white"])
 	game.attack(first, victim)
 	_check("после первой раны жива", victim.wounded and game.unit_at(Vector2i(1, 0)) != null)
 
+	game.activate(second)
 	dice.force([4, 1])
 	var final := game.attack(second, victim)
 	_check("второй проигрыш убивает без монеты", final["killed"])
