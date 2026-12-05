@@ -114,6 +114,7 @@ func _test_room_factions() -> void:
 	_test_teleport_on_board(server, clients, token)
 	_test_restore_archmage_on_board(server, clients, token)
 	_test_restore_elemental_on_board(server, clients, token)
+	_test_ice_lance_on_board(server, clients, token)
 	menu.free()
 	GameConfig.online = false
 	GameConfig.client = null
@@ -367,4 +368,47 @@ func _test_restore_elemental_on_board(server: GameServer, clients: Array[GameCli
 		game.unit_at(target) == fallen and archmage.acted and game.activated_count(1) == active_before + 1)
 	_check("на всех клиентах обновлено поле и показано событие", clients.all(func(client):
 		return client.state["units"] == host.state["units"] and client.events.back().get("kind") == "resurrect_elemental"))
+	scene.free()
+
+func _test_ice_lance_on_board(server: GameServer, clients: Array[GameClient], token: String) -> void:
+	var host := clients[0]
+	var defender := clients[3]
+	var game: Game = server.rooms[token]["game"]
+	game.begin_turn()
+	var origin := Vector2i(0, -1)
+	var target := Vector2i(1, -1)
+	game.board.set_terrain(origin, Board.TERRAIN_GRASS)
+	game.board.set_terrain(target, Board.TERRAIN_GRASS)
+	var ice := game.add_unit(1, origin).configure("commander", 3, 9, 2)
+	ice.with_ability("ice_lance")
+	var infected := game.add_unit(4, target).configure("pawn", 2, 0, 2)
+	var before := game.biomass_of(4)
+	game.dice.force([2, 3])
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients)
+
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	grid._click(origin)
+	var button := scene.find_child("IceLance", true, false) as Button
+	_check("в сетевой сцене есть кнопка Ледяного шипа", button != null and button.is_visible_in_tree())
+	if button == null:
+		scene.free()
+		return
+	button.pressed.emit()
+	grid._click(target)
+	_pump(server, clients)
+	var defense: Dictionary = defender.state.get("pending_defense", {})
+	_check("шип в сети ждёт ответа цели и тратит активацию",
+		game.pending_defender() == infected and ice.acted and game.activated_count(1) == 1
+		and int(defense.get("player", 0)) == 4 and int(defense.get("remaining_ms", 0)) > 0)
+	defender.intent("defend_attack", {"defense_id": defense.get("id", 0), "armor_boost": 1})
+	_pump(server, clients)
+	_check("общий ответ тратит одну биомассу и оставляет фигуру здоровой",
+		game.pending_defender() == null and not infected.wounded and game.biomass_of(4) == before - 1)
+	_check("сетевой результат у всех одинаков: урон 4, защита 5", clients.all(func(client):
+		var blow: Dictionary = client.events.back()
+		return int(blow.get("damage", -1)) == 4 and int(blow.get("defense", -1)) == 5))
+	_check("сервер пропустил бросок атаки", game.dice.d4() == 3)
 	scene.free()

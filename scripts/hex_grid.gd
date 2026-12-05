@@ -621,6 +621,43 @@ func _teleport_at(coord: Vector2i) -> void:
 	status.emit(result["reason"])
 
 
+func ice_lance_cells() -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	var targets: Array
+	if client != null:
+		if client.seat != int(client.state.get("current_player", 0)) or not network_defense().is_empty():
+			return cells
+		targets = _network_unit_at(_net_selected).get("ice_lance_targets", [])
+	else:
+		targets = game.ice_lance_targets(selected_unit)
+	for target in targets:
+		cells.append(Vector2i(int(target[0]), int(target[1])))
+	return cells
+
+
+func choose_ice_lance() -> void:
+	var targets := ice_lance_cells()
+	if targets.is_empty():
+		return
+	action_mode = "ice_lance"
+	legal_cells = targets
+	attack_targets.clear()
+	action_changed.emit(action_mode)
+	status.emit("Ледяной шип. Выберите подсвеченную цель.")
+	queue_redraw()
+
+
+func _ice_lance_at(coord: Vector2i) -> void:
+	if not legal_cells.has(coord):
+		status.emit("Выберите подсвеченную цель для шипа.")
+		return
+	if client != null:
+		client.intent("ice_lance", {"from": [_net_selected.x, _net_selected.y], "target": [coord.x, coord.y]})
+		_clear_selection()
+		return
+	_apply_attack_declaration(game.declare_ice_lance(selected_unit, coord, true))
+
+
 func current_elemental_resurrection() -> Dictionary:
 	if client != null:
 		if client.seat != int(client.state.get("current_player", 0)) or not network_defense().is_empty():
@@ -859,6 +896,23 @@ func choose_defense(boost: Variant) -> void:
 	_finish_attack()
 
 
+func _apply_attack_declaration(declaration: Dictionary) -> void:
+	if not declaration["ok"]:
+		status.emit(declaration["reason"])
+		return
+	if not declaration["needs_defense"]:
+		_finish_attack()
+		return
+	pending_defense = true
+	action_mode = ""
+	attack_targets.clear()
+	legal_cells.clear()
+	action_changed.emit("")
+	status.emit("Атака объявлена. Защитник может ответить или пропустить.")
+	defense_requested.emit(game.pending_defender())
+	queue_redraw()
+
+
 ## Выполнить отложенный бросок и показать итог.
 func _finish_attack(defense_note: String = "") -> void:
 	var blow := game.resolve_attack()
@@ -908,6 +962,9 @@ func _network_click(coord: Vector2i) -> void:
 		return
 	if action_mode == "teleport":
 		_teleport_at(coord)
+		return
+	if action_mode == "ice_lance":
+		_ice_lance_at(coord)
 		return
 	if action_mode == "resurrect_elemental":
 		_resurrect_elemental_at(coord)
@@ -1182,6 +1239,9 @@ func _click(coord: Vector2i) -> void:
 	if action_mode == "teleport":
 		_teleport_at(coord)
 		return
+	if action_mode == "ice_lance":
+		_ice_lance_at(coord)
+		return
 	if action_mode == "resurrect_elemental":
 		_resurrect_elemental_at(coord)
 		return
@@ -1194,20 +1254,7 @@ func _click(coord: Vector2i) -> void:
 	if selected_unit != null and clicked != null and action_mode == "attack" and attack_targets.has(clicked):
 		var decl := game.declare_attack(selected_unit, clicked,
 			int(attack_boost.get("damage", 0)), bool(attack_boost.get("range", false)), _attack_surge)
-		if not decl["ok"]:
-			status.emit(decl["reason"])
-			return
-		if decl["needs_defense"]:
-			pending_defense = true
-			action_mode = ""
-			attack_targets.clear()
-			legal_cells.clear()
-			action_changed.emit("")
-			status.emit("Атака объявлена. Защитник может ответить или пропустить.")
-			defense_requested.emit(clicked)
-			queue_redraw()
-			return
-		_finish_attack()
+		_apply_attack_declaration(decl)
 		return
 
 	if selected_unit != null and action_mode == "attack" and board.has_barricade(coord):

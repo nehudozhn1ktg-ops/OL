@@ -34,6 +34,7 @@ var _btn_castle: Button
 var _btn_surge: Button
 var _btn_fusion: Button
 var _btn_teleport: Button
+var _btn_ice_lance: Button
 var _btn_restore_elemental: Button
 var _elemental_menu: PopupMenu
 var _spell_menu: PopupMenu
@@ -142,6 +143,10 @@ func _build_actions() -> void:
 	_btn_teleport.name = "LavaTeleport"
 	_btn_teleport.pressed.connect(func(): grid.choose_teleport())
 	_btn_teleport.hide()
+	_btn_ice_lance = _boost_button(row, "Ледяной шип")
+	_btn_ice_lance.name = "IceLance"
+	_btn_ice_lance.pressed.connect(func(): grid.choose_ice_lance())
+	_btn_ice_lance.hide()
 	_btn_restore_elemental = _boost_button(row, "Возродить элементаля")
 	_btn_restore_elemental.name = "RestoreElemental"
 	_btn_restore_elemental.pressed.connect(_show_elemental_menu)
@@ -587,7 +592,7 @@ func _on_tile_hovered_changed(coord: Vector2i, has_hover: bool) -> void:
 
 
 func _on_action_changed(mode: String) -> void:
-	if mode in ["castle", "fusion", "teleport", "resurrect_elemental"]:
+	if mode in ["castle", "fusion", "teleport", "resurrect_elemental", "ice_lance"]:
 		_actions.hide()
 	if grid.client != null:
 		_update_boost_visibility(mode)
@@ -683,6 +688,7 @@ func _refresh_plaque(unit: Unit) -> void:
 	_btn_castle.visible = not grid.active_castle_cells().is_empty()
 	_btn_fusion.visible = not grid.fusion_cells().is_empty()
 	_btn_teleport.visible = not grid.teleport_cells().is_empty()
+	_btn_ice_lance.visible = not grid.ice_lance_cells().is_empty()
 	_btn_restore_elemental.visible = not grid.current_elemental_resurrection().is_empty()
 	_refresh_surge_button()
 	_actions.visible = true
@@ -708,6 +714,7 @@ func _refresh_network_actions() -> void:
 	_btn_castle.visible = not grid.active_castle_cells().is_empty()
 	_btn_fusion.visible = not grid.fusion_cells().is_empty()
 	_btn_teleport.visible = not grid.teleport_cells().is_empty()
+	_btn_ice_lance.visible = not grid.ice_lance_cells().is_empty()
 	_btn_restore_elemental.visible = not grid.current_elemental_resurrection().is_empty()
 	if not _btn_restore_elemental.visible:
 		_elemental_menu.hide()
@@ -716,7 +723,7 @@ func _refresh_network_actions() -> void:
 	_btn_attack.visible = biomass
 	_refresh_surge_button()
 	_actions.visible = _btn_action.visible or _btn_castle.visible or _btn_fusion.visible \
-		or _btn_teleport.visible or _btn_restore_elemental.visible or _btn_surge.visible or biomass
+		or _btn_teleport.visible or _btn_restore_elemental.visible or _btn_ice_lance.visible or _btn_surge.visible or biomass
 	if not _actions.visible:
 		_spell_menu.hide()
 		return
@@ -751,7 +758,7 @@ func _update_buttons(unit: Unit) -> void:
 	_btn_move.disabled = unit.turn_finished or unit.moved
 	var is_archmage := unit.abilities.has("heart_of_elements")
 	_btn_attack.disabled = unit.turn_finished or unit.attacked or (unit.acted and not is_archmage) or not unit.can_attack
-	var has_action := grid.game.has_action(unit) and not is_archmage
+	var has_action := grid.game.has_action(unit) and not is_archmage and not unit.abilities.has("ice_lance")
 	_btn_action.visible = has_action
 	_btn_action.disabled = unit.turn_finished or unit.attacked or unit.acted or unit.essence_surged
 

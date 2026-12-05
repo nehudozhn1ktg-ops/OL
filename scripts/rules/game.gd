@@ -923,11 +923,18 @@ func declare_attack(attacker: Unit, defender: Unit,
 	if surge:
 		spend_essence(attacker.owner, essence_surge_cost(attacker))
 	attacker.attacked = true
+	return _queue_attack(attacker, defender, damage_boost + int(attacker.essence_surged),
+		3 if surge else (2 if attacker.essence_surged else 1))
+
+
+func _queue_attack(attacker: Unit, defender: Unit, extra_damage: int, min_attack: int,
+		fixed_damage: int = 0) -> Dictionary:
 	pending_attack = {
 		"attacker": attacker,
 		"defender": defender,
-		"extra_damage": damage_boost + int(attacker.essence_surged),
-		"min_attack": 3 if surge else (2 if attacker.essence_surged else 1),
+		"extra_damage": extra_damage,
+		"min_attack": min_attack,
+		"fixed_damage": fixed_damage,
 	}
 	return {"ok": true, "needs_defense": can_defend_with_biomass(defender) or can_castle_defense(defender), "reason": ""}
 
@@ -978,12 +985,14 @@ func resolve_attack() -> Dictionary:
 		return _resolve_blast_defense(attacker, defender, blast_damage)
 	var extra_damage: int = pending_attack["extra_damage"]
 	var min_attack: int = pending_attack["min_attack"]
+	var fixed_damage: int = pending_attack.get("fixed_damage", 0)
 	pending_attack.clear()
-	return _resolve_attack_strike(attacker, defender, extra_damage, min_attack)
+	return _resolve_attack_strike(attacker, defender, extra_damage, min_attack, fixed_damage)
 
 
-func _resolve_attack_strike(attacker: Unit, defender: Unit, extra_damage: int, min_attack: int = 1) -> Dictionary:
-	var blow := _strike(attacker, defender, extra_damage, min_attack)
+func _resolve_attack_strike(attacker: Unit, defender: Unit, extra_damage: int,
+		min_attack: int = 1, fixed_damage: int = 0) -> Dictionary:
+	var blow := _strike(attacker, defender, extra_damage, min_attack, fixed_damage)
 	if blow["hit"] or not defender.abilities.has("counterattack_if_defended_in_melee"):
 		return blow
 	if not defender.can_attack or board.distance(attacker.coord, defender.coord) != 1:
@@ -997,21 +1006,40 @@ func _resolve_attack_strike(attacker: Unit, defender: Unit, extra_damage: int, m
 	return blow
 
 
-## Ледяное копьё Льда (патч 7): действие, наносит 4 урона (плюс бонусы).
-func can_ice_lance(unit: Unit, defender: Unit) -> Dictionary:
-	if not unit.abilities.has("ice_lance"):
-		return {"ok": false, "reason": "ледяное копьё доступно только Льду"}
-	var verdict := can_act(unit)
+## Ледяной шип заменяет атаку и использует обычную защиту (ADR-032).
+func can_ice_lance(unit: Unit, defender: Unit, require_activation: bool = true) -> Dictionary:
+	if not units.has(unit) or not unit.abilities.has("ice_lance"):
+		return {"ok": false, "reason": "ледяной шип доступен Льду"}
+	if winner != 0 or not pending_attack.is_empty():
+		return {"ok": false, "reason": "ледяной шип сейчас недоступен"}
+	if not units.has(defender):
+		return {"ok": false, "reason": "на клетке нет цели для шипа"}
+	if not require_activation and not unit.activated:
+		var activation := can_activate(unit)
+		if not activation["ok"]:
+			return activation
+	return can_attack(unit, defender, 0, require_activation)
+
+
+func declare_ice_lance(unit: Unit, target: Vector2i, activate_if_needed: bool = false) -> Dictionary:
+	var defender := unit_at(target)
+	var verdict := can_ice_lance(unit, defender, not activate_if_needed)
 	if not verdict["ok"]:
 		return verdict
-	if defender == null or not units.has(defender):
-		return {"ok": false, "reason": "нет цели"}
-	if defender.owner == unit.owner:
-		return {"ok": false, "reason": "своих не атакуют"}
-	var dist: int = board.distance(unit.coord, defender.coord)
-	if dist < 1 or dist > attack_range(unit):
-		return {"ok": false, "reason": "цель дальше дальности атаки (%d)" % attack_range(unit)}
-	return {"ok": true, "reason": ""}
+	if not unit.activated:
+		activate(unit)
+	unit.acted = true
+	return _queue_attack(unit, defender, 0, 1, 4)
+
+
+func ice_lance_targets(unit: Unit) -> Array:
+	var targets: Array = []
+	if unit == null or not unit.abilities.has("ice_lance"):
+		return targets
+	for cell in board.within_radius(unit.coord, attack_range(unit)):
+		if can_ice_lance(unit, unit_at(cell), false)["ok"]:
+			targets.append([cell.x, cell.y])
+	return targets
 
 
 func ice_lance(unit: Unit, defender: Unit) -> Dictionary:
@@ -1019,8 +1047,8 @@ func ice_lance(unit: Unit, defender: Unit) -> Dictionary:
 	if not verdict["ok"]:
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
 			"wounded": false, "coin": "", "reason": verdict["reason"]}
-	unit.acted = true
-	return _strike(unit, defender, 0, 1, 4)
+	var declaration := declare_ice_lance(unit, defender.coord)
+	return declaration if declaration["needs_defense"] else resolve_attack()
 
 
 ## Сам бросок боя, без проверки хода и без расхода атаки: общий путь для
@@ -1029,7 +1057,7 @@ func _strike(attacker: Unit, defender: Unit, extra_damage: int = 0, min_attack: 
 	var shot_distance: int = board.distance(attacker.coord, defender.coord)
 	var damage: int
 	if fixed_damage > 0:
-		damage = fixed_damage + attack_bonus(attacker) + extra_damage
+		damage = _fixed_attack_damage(attacker, defender.coord, fixed_damage) + extra_damage
 	else:
 		var raw: int
 		if defender.abilities.has("boiling_aura"):
@@ -1043,12 +1071,18 @@ func _strike(attacker: Unit, defender: Unit, extra_damage: int = 0, min_attack: 
 
 
 func _damage_from_attack_roll(attacker: Unit, target: Vector2i, rolled: int) -> int:
-	var damage := rolled + attack_bonus(attacker)
+	var damage := rolled + attack_bonus(attacker) + _target_attack_bonus(attacker, target)
 	if attacker.abilities.has("crystal_gamble") and rolled % 2 == 0:
 		damage += 2
-	if attacker.abilities.has("black_flame") and board.terrain_at(target) == Board.TERRAIN_FOREST:
-		damage += 1
 	return damage
+
+
+func _fixed_attack_damage(attacker: Unit, target: Vector2i, fixed_damage: int) -> int:
+	return fixed_damage + attack_bonus(attacker) - attacker.damage + _target_attack_bonus(attacker, target)
+
+
+func _target_attack_bonus(attacker: Unit, target: Vector2i) -> int:
+	return int(attacker.abilities.has("black_flame") and board.terrain_at(target) == Board.TERRAIN_FOREST)
 
 
 func _resolve_damage(attacker: Unit, defender: Unit, damage: int, shot_distance: int,

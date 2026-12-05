@@ -278,6 +278,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_fuse(p, token, game, payload)
 		"teleport":
 			_teleport(p, token, game, payload)
+		"ice_lance":
+			_ice_lance(p, token, game, payload)
 		"resurrect_elemental":
 			_resurrect_elemental(p, token, game, payload)
 		"place_barricade":
@@ -519,6 +521,19 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		_broadcast(token, {"type": "state", "payload": _state(token)})
 		return
 	var declaration := game.declare_attack(attacker, defender, damage_boost, range_boost, surge)
+	_apply_attack_declaration(p, token, game, declaration)
+
+
+func _ice_lance(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты шипа"})
+		return
+	var ice := game.unit_at(_coord(payload["from"]))
+	var declaration := game.declare_ice_lance(ice, _coord(payload["target"]), true)
+	_apply_attack_declaration(p, token, game, declaration)
+
+
+func _apply_attack_declaration(p: Dictionary, token: String, game: Game, declaration: Dictionary) -> void:
 	if not declaration["ok"]:
 		_send(p, {"type": "rejected", "reason": declaration["reason"]})
 		return
@@ -714,6 +729,7 @@ func _state(token: String) -> Dictionary:
 			"shield": u.shield,
 			"fusion_targets": game.fusion_targets(u),
 			"teleport_targets": game.teleport_targets(u),
+			"ice_lance_targets": game.ice_lance_targets(u),
 			"elemental_resurrection": game.elemental_resurrection(u),
 			"surge": game.essence_surge_choice(u),
 			"kind": u.kind})
