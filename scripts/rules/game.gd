@@ -81,13 +81,16 @@ var extra_activations: Dictionary = {}
 ## Урна душ нежити: одноразовая фишка — до конца хода эссенция на максимуме.
 var urn_used: Dictionary = {}
 var urn_active: Dictionary = {}
-var essence_before_urn: Dictionary = {}
+var essence_at_turn_start: int = 0
 ## Баррикады людей: player -> остаток фишек (0–4).
 var barricades: Dictionary = {}
 ## Кокон заражённых: player -> клетка кокона (возрождение первой погибшей).
 var cocoon: Dictionary = {}
+## Кто уже выставил свою единственную фишку в этой партии.
+var cocoon_used: Dictionary = {}
 ## Магический щит Эфиральда: player -> остаток щитов (0–3).
 var shield: Dictionary = {}
+var _shield_used_this_turn := false
 ## Погибшие фигуры — для воскрешения Некромантом (ADR-012).
 var graveyard: Array[Unit] = []
 ## Призываемые фигуры: player -> {unit_id: Dictionary (данные фракционного листа)}.
@@ -97,6 +100,9 @@ var fusion_defs: Dictionary = {}
 ## Отложенная атака (двухфазный бой, ADR-015): объявление → (ответ защитника) → бросок.
 ## Ключи: attacker, defender, extra_damage, min_attack. Пусто — атаки не объявлено.
 var pending_attack: Dictionary = {}
+var artifact_effects: Array[int] = []
+var _acting_unit: Unit
+var _removed_activations: Dictionary = {}
 
 
 func setup(board_: Board, dice_: Dice = null, player_count_: int = 2) -> void:
@@ -117,14 +123,15 @@ func setup(board_: Board, dice_: Dice = null, player_count_: int = 2) -> void:
 	extra_activations.clear()
 	urn_used.clear()
 	urn_active.clear()
-	essence_before_urn.clear()
 	barricades.clear()
 	cocoon.clear()
+	cocoon_used.clear()
 	shield.clear()
 	graveyard.clear()
 	summon_defs.clear()
 	fusion_defs.clear()
 	pending_attack.clear()
+	artifact_effects.clear()
 	winner = 0
 	begin_turn()
 
@@ -188,6 +195,7 @@ func aura_defense_bonus(unit: Unit) -> int:
 
 func defense_bonus(unit: Unit, distance: int = 1) -> int:
 	var bonus: int = unit.armor + terrain_defense_bonus(unit, distance) + aura_defense_bonus(unit)
+	bonus += lianor_terrain_bonus(unit, Board.TERRAIN_FOREST)
 	if unit.abilities.has("earth_armor_bonus") or _has_elemental_ability(unit, "earth_armor_bonus"):
 		bonus += 1
 	return bonus
@@ -195,6 +203,8 @@ func defense_bonus(unit: Unit, distance: int = 1) -> int:
 
 ## Дальность атаки фигуры в клетках (1 — только соседняя).
 func attack_range(unit: Unit) -> int:
+	if unit.abilities.has("melee_attack_only"):
+		return 1
 	var r: int = maxi(1, unit.range)
 	if unit.abilities.has("bolt_range_bonus") or _has_elemental_ability(unit, "bolt_range_bonus"):
 		r += 1
@@ -202,18 +212,32 @@ func attack_range(unit: Unit) -> int:
 
 
 func attack_bonus(unit: Unit) -> int:
-	var bonus: int = unit.damage
+	var bonus: int = unit.damage + unit.castle_damage_bonus + lianor_terrain_bonus(unit, Board.TERRAIN_FORT)
+	bonus += grove_forest_attack_bonus(unit)
 	if unit.abilities.has("fire_damage_bonus") or _has_elemental_ability(unit, "fire_damage_bonus"):
 		bonus += 1
 	return bonus
 
 
+func grove_forest_attack_bonus(unit: Unit) -> int:
+	return int(_has_grove_artifact(unit.owner) and board.terrain_at(unit.coord) == Board.TERRAIN_FOREST)
+
+
+func _has_grove_artifact(player: int) -> bool:
+	return factions.get(player) == "elves" and has_artifact_effect(player)
+
+
 ## Пула передвижения фигуры с учётом пассивок (Вода +1).
 func move_value(unit: Unit) -> int:
-	var v: int = unit.mp_left
+	var v: int = unit.mp_left + lianor_terrain_bonus(unit, Board.TERRAIN_GRASS) + int(unit.essence_surged and not unit.moved)
 	if unit.abilities.has("water_move_bonus") or _has_elemental_ability(unit, "water_move_bonus"):
 		v += 1
 	return v
+
+
+## Личный бонус Лианора зависит от клетки, на которой он сейчас стоит.
+func lianor_terrain_bonus(unit: Unit, terrain: int) -> int:
+	return int(unit.abilities.has("stationary_terrain_bonus") and board.terrain_at(unit.coord) == terrain)
 
 
 ## Есть ли среди живых элементалей владельца такой с пассивкой (для Архимага).
@@ -229,16 +253,31 @@ func _has_elemental_ability(unit: Unit, ability: String) -> bool:
 # --- Активация фигур --------------------------------------------------------
 
 func activated_count(player: int) -> int:
-	var count := 0
+	var count := int(_removed_activations.get(player, 0))
 	for unit in units:
 		if unit.owner == player and unit.activated:
 			count += 1
 	return count
 
 
-func can_activate(unit: Unit) -> Dictionary:
+func _can_use_unit(unit: Unit) -> Dictionary:
 	if unit.owner != current_player:
 		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	if unit.turn_finished:
+		return {"ok": false, "reason": "фигура уже закончила свой ход"}
+	return {"ok": true, "reason": ""}
+
+
+func _start_unit_action(unit: Unit) -> void:
+	if _acting_unit != null and _acting_unit != unit and _acting_unit.owner == unit.owner:
+		_acting_unit.turn_finished = true
+	_acting_unit = unit
+
+
+func can_activate(unit: Unit) -> Dictionary:
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if unit.activated:
 		return {"ok": false, "reason": "фигура уже активирована"}
 	var limit: int = MAX_ACTIVATIONS + int(extra_activations.get(current_player, 0))
@@ -250,6 +289,7 @@ func can_activate(unit: Unit) -> Dictionary:
 func activate(unit: Unit) -> bool:
 	if not can_activate(unit)["ok"]:
 		return false
+	_start_unit_action(unit)
 	unit.activated = true
 	return true
 
@@ -257,14 +297,17 @@ func activate(unit: Unit) -> bool:
 # --- Передвижение -----------------------------------------------------------
 
 func can_move(unit: Unit, to: Vector2i, extra_move: int = 0) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if unit.moved:
 		return {"ok": false, "reason": "эта фигура уже двигалась"}
 	if not board.has_cell(to):
 		return {"ok": false, "reason": "за пределами поля"}
+	if has_cocoon(to):
+		return {"ok": false, "reason": "клетку занимает кокон"}
 	var step: int = move_value(unit) + extra_move
-	if board.distance(unit.coord, to) > step:
+	if board.distance(unit.coord, to) > step and not _has_grove_artifact(unit.owner):
 		return {"ok": false, "reason": "дальше, чем позволяет передвижение (%d)" % step}
 	if not reachable(unit, extra_move).has(to):
 		return {"ok": false, "reason": "нет пути: мешают фигуры, вода или край поля"}
@@ -274,21 +317,30 @@ func can_move(unit: Unit, to: Vector2i, extra_move: int = 0) -> Dictionary:
 ## Клетки, куда фигура может дойти за свой ход (BFS по проходимости и занятости).
 func reachable(unit: Unit, extra_move: int = 0) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
-	if unit.owner != current_player or unit.moved:
+	if unit.owner != current_player or unit.turn_finished or unit.moved:
 		return result
 	var step: int = move_value(unit) + extra_move
 	var seen := {unit.coord: 0}
+	var cocoon_cells := cocoon.values()
 	var queue: Array = [[unit.coord, 0]]
+	var forest_links_added := not _has_grove_artifact(unit.owner)
 	while not queue.is_empty():
 		var entry: Array = queue.pop_front()
 		var current: Vector2i = entry[0]
 		var dist: int = entry[1]
 		if dist >= step:
 			continue
-		for next in board.neighbors(current):
+		var next_cells := board.neighbors(current)
+		# BFS дошёл до ближайшего леса. Из него любой свободный лес стоит один шаг.
+		if not forest_links_added and board.terrain_at(current) == Board.TERRAIN_FOREST:
+			forest_links_added = true
+			for cell: Vector2i in board.cells:
+				if board.terrain_at(cell) == Board.TERRAIN_FOREST:
+					next_cells.append(cell)
+		for next in next_cells:
 			if seen.has(next):
 				continue
-			if not board.is_passable(next, unit.traits()):
+			if cocoon_cells.has(next) or not board.is_passable(next, unit.traits()):
 				continue
 			if unit_at(next) != null and not unit.abilities.has("air_phase"):
 				continue
@@ -301,6 +353,7 @@ func reachable(unit: Unit, extra_move: int = 0) -> Array[Vector2i]:
 func move_unit(unit: Unit, to: Vector2i, extra_move: int = 0) -> bool:
 	if not can_move(unit, to, extra_move)["ok"]:
 		return false
+	_start_unit_action(unit)
 	unit.coord = to
 	unit.moved = true
 	unit.mp_left = 0
@@ -310,7 +363,9 @@ func move_unit(unit: Unit, to: Vector2i, extra_move: int = 0) -> bool:
 
 ## Движение с усилением биомассой: 1 биомасса = +1 клетка (на 1 или 2).
 func move_with_biomass(unit: Unit, to: Vector2i, extra_move: int) -> Dictionary:
-	var extra: int = clampi(extra_move, 0, 2)
+	var extra: int = maxi(0, extra_move)
+	if extra > 2 + biomass_artifact_bonus(unit.owner):
+		return {"ok": false, "reason": "превышен предел усиления движения"}
 	var verdict := can_move(unit, to, extra)
 	if not verdict["ok"]:
 		return verdict
@@ -328,8 +383,9 @@ func move_with_biomass(unit: Unit, to: Vector2i, extra_move: int) -> Dictionary:
 ## Обмен местами с другой своей фигурой: стоит 2 передвижения, повторяется,
 ## пока хватает пула. Цель — любая своя фигура, любое расстояние.
 func can_swap(unit: Unit, target: Unit) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if target == null or not units.has(target):
 		return {"ok": false, "reason": "нет такой фигуры"}
 	if target == unit:
@@ -351,6 +407,7 @@ func swap(unit: Unit, target: Unit) -> Dictionary:
 	var verdict := can_swap(unit, target)
 	if not verdict["ok"]:
 		return verdict
+	_start_unit_action(unit)
 	var a := unit.coord
 	unit.coord = target.coord
 	target.coord = a
@@ -360,15 +417,22 @@ func swap(unit: Unit, target: Unit) -> Dictionary:
 
 # --- Рокировка (люди, патч 7) ------------------------------------------------
 
-## Активная рокировка: активированная фигура меняется местами с соседней своей.
+func castle_range(player: int) -> int:
+	return 2 if factions.get(player) == "people" and has_artifact_effect(player) else 1
+
+
+## Активная рокировка: фигура меняется местами со своей в пределах дальности.
 ## Раз за ход фигуры, не заменяет атаку/передвижение, доступна только людям.
 func can_castle(unit: Unit, target: Unit) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if str(factions.get(unit.owner, "")) != "people":
 		return {"ok": false, "reason": "рокировка доступна только Ордену креста"}
 	if not unit.activated:
-		return {"ok": false, "reason": "фигура не активирована"}
+		var activation := can_activate(unit)
+		if not activation["ok"]:
+			return activation
 	if unit.castled:
 		return {"ok": false, "reason": "эта фигура уже рокировалась в этот ход"}
 	if target == null or not units.has(target):
@@ -377,8 +441,10 @@ func can_castle(unit: Unit, target: Unit) -> Dictionary:
 		return {"ok": false, "reason": "нельзя меняться с собой"}
 	if target.owner != unit.owner:
 		return {"ok": false, "reason": "рокировка только со своей фигурой"}
-	if board.distance(unit.coord, target.coord) != 1:
-		return {"ok": false, "reason": "рокировка только с соседней фигурой"}
+	var reach := castle_range(unit.owner)
+	var distance := board.distance(unit.coord, target.coord)
+	if distance < 1 or distance > reach:
+		return {"ok": false, "reason": "цель вне дальности рокировки (%d кл.)" % reach}
 	return {"ok": true, "reason": ""}
 
 
@@ -386,39 +452,50 @@ func castle(unit: Unit, target: Unit) -> Dictionary:
 	var verdict := can_castle(unit, target)
 	if not verdict["ok"]:
 		return verdict
+	if not unit.activated:
+		activate(unit)
 	var a := unit.coord
 	unit.coord = target.coord
 	target.coord = a
 	unit.castled = true
+	if has_artifact_effect(unit.owner):
+		unit.castle_damage_bonus = 1
 	return {"ok": true, "reason": "рокировка выполнена"}
 
 
-## Защитная рокировка: можно ли атакуемую фигуру поменять местами с соседней своей
+## Защитная рокировка: можно ли атакуемую фигуру поменять местами со своей
 ## до броска (атака перенаправится).
 func can_castle_defense(defender: Unit) -> bool:
+	return not castle_defense_targets(defender).is_empty()
+
+
+func castle_defense_targets(defender: Unit) -> Array[Unit]:
+	var targets: Array[Unit] = []
 	if pending_attack.is_empty() or pending_attack["defender"] != defender:
-		return false
+		return targets
+	if pending_attack.get("castle_applied", false):
+		return targets
 	if str(factions.get(defender.owner, "")) != "people":
-		return false
+		return targets
+	var reach := castle_range(defender.owner)
 	for unit in units:
 		if unit.owner != defender.owner or unit == defender:
 			continue
-		if board.distance(unit.coord, defender.coord) == 1:
-			return true
-	return false
+		if board.distance(unit.coord, defender.coord) <= reach:
+			targets.append(unit)
+	return targets
 
 
 func castle_defense(defender: Unit, target: Unit) -> Dictionary:
-	if not can_castle_defense(defender):
-		return {"ok": false, "reason": "защитная рокировка недоступна"}
-	if target == null or target == defender or target.owner != defender.owner:
-		return {"ok": false, "reason": "неверная цель рокировки"}
-	if board.distance(target.coord, defender.coord) != 1:
-		return {"ok": false, "reason": "рокировка только с соседней фигурой"}
+	if not castle_defense_targets(defender).has(target):
+		return {"ok": false, "reason": "выберите союзника в пределах дальности защитной рокировки"}
 	var a := defender.coord
 	defender.coord = target.coord
 	target.coord = a
 	pending_attack["defender"] = target
+	pending_attack["castle_applied"] = true
+	if has_artifact_effect(defender.owner):
+		target.armor_boost += 1
 	return {"ok": true, "reason": "защитная рокировка: атака перенаправлена"}
 
 
@@ -443,13 +520,22 @@ func _fusion_for(a: Unit, b: Unit) -> String:
 	return ""
 
 
-func can_fuse(unit: Unit, target: Unit) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+func can_fuse(unit: Unit, target: Unit, require_activation: bool = true) -> Dictionary:
+	if not units.has(unit) or not units.has(target) or not pending_attack.is_empty():
+		return {"ok": false, "reason": "нет доступной пары для слияния"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if str(factions.get(unit.owner, "")) != "elemental":
 		return {"ok": false, "reason": "слияние доступно только Эфиральду"}
-	if not unit.activated:
+	if require_activation and not unit.activated:
 		return {"ok": false, "reason": "фигура не активирована"}
+	if not unit.activated:
+		var activation := can_activate(unit)
+		if not activation["ok"]:
+			return activation
+	if unit.attacked or unit.acted:
+		return {"ok": false, "reason": "фигура уже атаковала или выполнила действие"}
 	if target == null or target == unit or target.owner != unit.owner:
 		return {"ok": false, "reason": "цель — другой ваш элементаль"}
 	if not _is_elemental(unit) or not _is_elemental(target):
@@ -462,60 +548,92 @@ func can_fuse(unit: Unit, target: Unit) -> Dictionary:
 
 
 ## Слить двух соседних элементалей в слияние на месте цели.
-func fuse(unit: Unit, target: Unit) -> Dictionary:
-	var verdict := can_fuse(unit, target)
+func fuse(unit: Unit, target: Unit, activate_if_needed: bool = false) -> Dictionary:
+	var verdict := can_fuse(unit, target, not activate_if_needed)
 	if not verdict["ok"]:
 		return verdict
 	var fusion_id := _fusion_for(unit, target)
 	var def: Dictionary = fusion_defs[unit.owner].get(fusion_id, {})
 	var cell := target.coord
 	var owner := unit.owner
+	if not unit.activated:
+		activate(unit)
 	unit.acted = true
-	_remove(unit)
-	_remove(target)
+	_detach_unit(unit)
+	_detach_unit(target)
 	var fusion_unit := add_unit_from_data(owner, cell, def)
 	fusion_unit.no_wound = true
 	fusion_unit.fusion = true
-	return {"ok": true, "reason": "%s создано" % str(def.get("name", fusion_id))}
+	return {"ok": true, "reason": "Слияние «%s» создано." % str(def.get("name", fusion_id))}
+
+
+func fusion_targets(unit: Unit) -> Array:
+	var targets: Array = []
+	if not _is_elemental(unit) or unit.owner != current_player or winner > 0:
+		return targets
+	for cell in board.neighbors(unit.coord):
+		if can_fuse(unit, unit_at(cell), false)["ok"]:
+			targets.append([cell.x, cell.y])
+	return targets
 
 
 ## Телепортация Лавы на расстояние своего передвижения (патч 7).
-func can_teleport(unit: Unit, to: Vector2i) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+func can_teleport(unit: Unit, to: Vector2i, require_activation: bool = true) -> Dictionary:
+	if not units.has(unit) or winner > 0 or not pending_attack.is_empty():
+		return {"ok": false, "reason": "телепортация сейчас недоступна"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if not unit.abilities.has("lava_teleport"):
 		return {"ok": false, "reason": "телепортация доступна только Лаве"}
 	if not unit.activated:
-		return {"ok": false, "reason": "фигура не активирована"}
-	if unit.moved:
-		return {"ok": false, "reason": "фигура уже двигалась"}
+		if require_activation:
+			return {"ok": false, "reason": "фигура не активирована"}
+		var activation := can_activate(unit)
+		if not activation["ok"]:
+			return activation
+	if unit.attacked or unit.acted:
+		return {"ok": false, "reason": "фигура уже атаковала или выполнила действие"}
 	if not board.has_cell(to):
 		return {"ok": false, "reason": "за пределами поля"}
-	if unit_at(to) != null:
+	if unit_at(to) != null or has_cocoon(to):
 		return {"ok": false, "reason": "клетка занята"}
 	if not board.is_passable(to):
 		return {"ok": false, "reason": "клетка непроходима"}
 	var dist: int = board.distance(unit.coord, to)
-	if dist > move_value(unit):
+	if dist > unit.move:
 		return {"ok": false, "reason": "дальше, чем позволяет передвижение"}
 	return {"ok": true, "reason": ""}
 
 
-func teleport(unit: Unit, to: Vector2i) -> Dictionary:
-	var verdict := can_teleport(unit, to)
+func teleport(unit: Unit, to: Vector2i, activate_if_needed: bool = false) -> Dictionary:
+	var verdict := can_teleport(unit, to, not activate_if_needed)
 	if not verdict["ok"]:
 		return verdict
+	if not unit.activated:
+		activate(unit)
 	unit.coord = to
-	unit.moved = true
-	return {"ok": true, "reason": "телепортация выполнена"}
+	unit.acted = true
+	return {"ok": true, "reason": "Лава телепортировалась."}
+
+
+func teleport_targets(unit: Unit) -> Array:
+	var targets: Array = []
+	if unit == null or not unit.abilities.has("lava_teleport"):
+		return targets
+	for cell in board.within_radius(unit.coord, unit.move):
+		if can_teleport(unit, cell, false)["ok"]:
+			targets.append([cell.x, cell.y])
+	return targets
 
 
 ## Магнетизм: после движения притянуть свою пешку/командира на соседнюю клетку.
 func can_pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
 	if not unit.abilities.has("magnet_pull"):
 		return {"ok": false, "reason": "магнетизм доступен только слиянию Магнетизм"}
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if not unit.moved:
 		return {"ok": false, "reason": "сначала передвиньте Магнетизм"}
 	if target == null or not units.has(target) or target == unit:
@@ -526,7 +644,7 @@ func can_pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "только пешку или командира"}
 	if board.distance(unit.coord, to) != 1:
 		return {"ok": false, "reason": "только на соседнюю от Магнетизма клетку"}
-	if not board.has_cell(to) or not board.is_passable(to) or unit_at(to) != null:
+	if not board.is_passable(to) or unit_at(to) != null or has_cocoon(to):
 		return {"ok": false, "reason": "клетка занята или непроходима"}
 	return {"ok": true, "reason": ""}
 
@@ -541,10 +659,11 @@ func pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
 
 # --- Бой --------------------------------------------------------------------
 
-func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0) -> Dictionary:
-	if attacker.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
-	if not attacker.activated:
+func _can_spend_attack(attacker: Unit, require_activation: bool) -> Dictionary:
+	var turn := _can_use_unit(attacker)
+	if not turn["ok"]:
+		return turn
+	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована: она может только двигаться"}
 	if not attacker.can_attack:
 		return {"ok": false, "reason": "эта фигура не может атаковать"}
@@ -552,9 +671,18 @@ func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0) -> Diction
 		return {"ok": false, "reason": "эта фигура уже атаковала"}
 	if attacker.acted and not attacker.abilities.has("heart_of_elements"):
 		return {"ok": false, "reason": "фигура уже потратила действие (атака или действие)"}
+	return {"ok": true, "reason": ""}
+
+
+func can_attack(attacker: Unit, defender: Unit, extra_range: int = 0, require_activation: bool = true) -> Dictionary:
+	var verdict := _can_spend_attack(attacker, require_activation)
+	if not verdict["ok"]:
+		return verdict
 	if attacker.owner == defender.owner:
 		return {"ok": false, "reason": "своих не атакуют"}
-	var reach: int = attack_range(attacker) + extra_range
+	var reach: int = attack_range(attacker)
+	if not attacker.abilities.has("melee_attack_only"):
+		reach += extra_range
 	var dist: int = board.distance(attacker.coord, defender.coord)
 	if dist > 1 and defender.abilities.has("heat_shield"):
 		return {"ok": false, "reason": "цель невосприимчива к дальним атакам"}
@@ -573,19 +701,86 @@ func attack(attacker: Unit, defender: Unit, bonus: Dictionary = {}) -> Dictionar
 			"wounded": false, "coin": "", "reason": verdict["reason"]}
 
 	attacker.attacked = true
-	return _strike(attacker, defender, int(bonus.get("damage", 0)))
+	return _resolve_attack_strike(attacker, defender, int(bonus.get("damage", 0)) + int(attacker.essence_surged),
+		2 if attacker.essence_surged else 1)
+
+
+func essence_surge_cost(unit: Unit) -> int:
+	return 0 if not is_day and unit.abilities.has("essence_surge_free_at_night") else 1
+
+
+func attack_surge_error(unit: Unit) -> String:
+	if factions.get(unit.owner) != "undead":
+		return "всплеск эссенции доступен Нежити"
+	if has_artifact_effect(unit.owner):
+		return "выберите отдельную кнопку усиленного Всплеска"
+	if essence_of(unit.owner) < essence_surge_cost(unit):
+		return "не хватает эссенции для всплеска"
+	return ""
+
+
+func can_prepare_essence_surge(unit: Unit) -> Dictionary:
+	if factions.get(unit.owner) != "undead" or not has_artifact_effect(unit.owner):
+		return {"ok": false, "reason": "нет усиления Артефакта"}
+	if not pending_attack.is_empty():
+		return {"ok": false, "reason": "сначала завершите атаку"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
+	if unit.essence_surged:
+		return {"ok": false, "reason": "Всплеск уже использован этой фигурой"}
+	if unit.acted:
+		return {"ok": false, "reason": "фигура уже выбрала действие вместо атаки"}
+	if not unit.activated:
+		var activation := can_activate(unit)
+		if not activation["ok"]:
+			return activation
+	if essence_of(unit.owner) < essence_surge_cost(unit):
+		return {"ok": false, "reason": "не хватает эссенции для всплеска"}
+	return {"ok": true, "reason": ""}
+
+
+func prepare_essence_surge(unit: Unit) -> Dictionary:
+	var verdict := can_prepare_essence_surge(unit)
+	if not verdict["ok"]:
+		return verdict
+	if not unit.activated:
+		activate(unit)
+	spend_essence(unit.owner, essence_surge_cost(unit))
+	unit.essence_surged = true
+	return {"ok": true, "reason": "Всплеск: +1 к движению и урону, кубик атаки 2–4."}
+
+
+func essence_surge_choice(unit: Unit) -> Dictionary:
+	if unit == null or unit.owner != current_player or unit.turn_finished or winner > 0 or not pending_attack.is_empty():
+		return {}
+	if factions.get(unit.owner) != "undead":
+		return {}
+	var prepare := has_artifact_effect(unit.owner)
+	if prepare:
+		if not can_prepare_essence_surge(unit)["ok"]:
+			return {}
+	elif not unit.can_attack or unit.attacked or unit.acted or not attack_surge_error(unit).is_empty():
+		return {}
+	elif not unit.activated and not can_activate(unit)["ok"]:
+		return {}
+	return {"prepare": prepare, "cost": essence_surge_cost(unit)}
 
 
 ## Атака с усилением биомассой: 1 биомасса = +1 урон, 2 = +1 дальность.
 func attack_with_biomass(attacker: Unit, defender: Unit,
-		damage_up: bool = false, range_up: bool = false) -> Dictionary:
+		damage_up: Variant = false, range_up: bool = false) -> Dictionary:
 	var extra_range := 1 if range_up else 0
 	var verdict := can_attack(attacker, defender, extra_range)
 	if not verdict["ok"]:
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
 			"wounded": false, "coin": "", "reason": verdict["reason"]}
 
-	var cost := (BIOMASS_DAMAGE_COST if damage_up else 0) + (BIOMASS_RANGE_COST if range_up else 0)
+	var damage_boost := int(damage_up)
+	var cost := _biomass_attack_cost(damage_boost, range_up)
+	if damage_boost < 0 or damage_boost > 1 + biomass_artifact_bonus(attacker.owner):
+		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
+			"wounded": false, "coin": "", "reason": "превышен предел усиления атаки"}
 	if biomass_of(attacker.owner) < cost:
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
 			"wounded": false, "coin": "",
@@ -593,7 +788,7 @@ func attack_with_biomass(attacker: Unit, defender: Unit,
 
 	spend_biomass(attacker.owner, cost)
 	attacker.attacked = true
-	return _strike(attacker, defender, 1 if damage_up else 0)
+	return _resolve_attack_strike(attacker, defender, damage_boost)
 
 
 ## Всплеск эссенции (ADR-011): 1 эссенция — кубик атаки минимум 3. Только атака,
@@ -603,12 +798,13 @@ func attack_with_surge(attacker: Unit, defender: Unit) -> Dictionary:
 	if not verdict["ok"]:
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
 			"wounded": false, "coin": "", "reason": verdict["reason"]}
-	if essence_of(attacker.owner) < 1:
+	var surge_error := attack_surge_error(attacker)
+	if not surge_error.is_empty():
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
-			"wounded": false, "coin": "", "reason": "не хватает эссенции для всплеска"}
-	spend_essence(attacker.owner, 1)
+			"wounded": false, "coin": "", "reason": surge_error}
+	spend_essence(attacker.owner, essence_surge_cost(attacker))
 	attacker.attacked = true
-	return _strike(attacker, defender, 0, 3)
+	return _resolve_attack_strike(attacker, defender, 0, 3)
 
 
 # --- Двухфазная атака (ADR-015): броня биомассой в ответ -----------------------
@@ -618,16 +814,21 @@ func attack_with_surge(attacker: Unit, defender: Unit) -> Dictionary:
 ## «атаковал». Сам бросок откладывается до resolve_attack, чтобы защитник успел
 ## ответить биомассой (+1 броня). needs_defense=true — защитнику нужна пауза.
 func declare_attack(attacker: Unit, defender: Unit,
-		damage_up: bool = false, range_up: bool = false, surge: bool = false) -> Dictionary:
+		damage_up: Variant = false, range_up: bool = false, surge: bool = false) -> Dictionary:
 	if not pending_attack.is_empty():
 		return {"ok": false, "reason": "уже объявлена атака — сперва бросок", "needs_defense": false}
 	var extra_range := 1 if range_up else 0
 	var verdict := can_attack(attacker, defender, extra_range)
 	if not verdict["ok"]:
 		return {"ok": false, "reason": verdict["reason"], "needs_defense": false}
-	var cost := (BIOMASS_DAMAGE_COST if damage_up else 0) + (BIOMASS_RANGE_COST if range_up else 0)
-	if surge and essence_of(attacker.owner) < 1:
-		return {"ok": false, "reason": "не хватает эссенции для всплеска", "needs_defense": false}
+	var damage_boost := int(damage_up)
+	var cost := _biomass_attack_cost(damage_boost, range_up)
+	if damage_boost < 0 or damage_boost > 1 + biomass_artifact_bonus(attacker.owner):
+		return {"ok": false, "reason": "превышен предел усиления атаки", "needs_defense": false}
+	if surge:
+		var surge_error := attack_surge_error(attacker)
+		if not surge_error.is_empty():
+			return {"ok": false, "reason": surge_error, "needs_defense": false}
 	if cost > 0 and biomass_of(attacker.owner) < cost:
 		return {"ok": false,
 			"reason": "не хватает биомассы: нужно %d, есть %d" % [cost, biomass_of(attacker.owner)],
@@ -635,13 +836,13 @@ func declare_attack(attacker: Unit, defender: Unit,
 	if cost > 0:
 		spend_biomass(attacker.owner, cost)
 	if surge:
-		spend_essence(attacker.owner, 1)
+		spend_essence(attacker.owner, essence_surge_cost(attacker))
 	attacker.attacked = true
 	pending_attack = {
 		"attacker": attacker,
 		"defender": defender,
-		"extra_damage": 1 if damage_up else 0,
-		"min_attack": 3 if surge else 1,
+		"extra_damage": damage_boost + int(attacker.essence_surged),
+		"min_attack": 3 if surge else (2 if attacker.essence_surged else 1),
 	}
 	return {"ok": true, "needs_defense": can_defend_with_biomass(defender) or can_castle_defense(defender), "reason": ""}
 
@@ -656,24 +857,26 @@ func pending_defender() -> Unit:
 ## Может ли защитник отложенной атаки ответить биомассой: +1 броня к этой защите.
 ## Только заражённый (фракция infected) с биомассой, максимум +1 за защиту.
 func can_defend_with_biomass(defender: Unit) -> bool:
+	return max_biomass_defense(defender) > 0
+
+
+func max_biomass_defense(defender: Unit) -> int:
 	if pending_attack.is_empty() or pending_attack["defender"] != defender:
-		return false
+		return 0
 	if str(factions.get(defender.owner, "")) != "infected":
-		return false
-	if biomass_of(defender.owner) < BIOMASS_ARMOR_COST:
-		return false
+		return 0
 	if defender.armor_boost > 0:
-		return false
-	return true
+		return 0
+	return mini(1 + biomass_artifact_bonus(defender.owner), biomass_of(defender.owner) / BIOMASS_ARMOR_COST)
 
 
 ## Защитник тратит 1 биомассу на +1 броню к этой защите (только в ответ на атаку).
-func defend_with_biomass(defender: Unit) -> Dictionary:
-	if not can_defend_with_biomass(defender):
+func defend_with_biomass(defender: Unit, amount: int = 1) -> Dictionary:
+	if amount < 1 or amount > max_biomass_defense(defender):
 		return {"ok": false, "reason": "усиление брони недоступно"}
-	spend_biomass(defender.owner, BIOMASS_ARMOR_COST)
-	defender.armor_boost += 1
-	return {"ok": true, "reason": "броня +1 к этой защите (биомассы %d)" % biomass_of(defender.owner)}
+	spend_biomass(defender.owner, amount * BIOMASS_ARMOR_COST)
+	defender.armor_boost += amount
+	return {"ok": true, "reason": "броня +%d к этой защите (биомассы %d)" % [amount, biomass_of(defender.owner)]}
 
 
 ## Вторая фаза: выполнить отложенный бросок. Если защитник ответил биомассой,
@@ -684,10 +887,29 @@ func resolve_attack() -> Dictionary:
 			"wounded": false, "coin": "", "reason": "нет объявленной атаки"}
 	var attacker: Unit = pending_attack["attacker"]
 	var defender: Unit = pending_attack["defender"]
+	if pending_attack.has("blast_damage"):
+		var blast_damage: int = pending_attack["blast_damage"]
+		pending_attack.clear()
+		return _resolve_blast_defense(attacker, defender, blast_damage)
 	var extra_damage: int = pending_attack["extra_damage"]
 	var min_attack: int = pending_attack["min_attack"]
 	pending_attack.clear()
-	return _strike(attacker, defender, extra_damage, min_attack)
+	return _resolve_attack_strike(attacker, defender, extra_damage, min_attack)
+
+
+func _resolve_attack_strike(attacker: Unit, defender: Unit, extra_damage: int, min_attack: int = 1) -> Dictionary:
+	var blow := _strike(attacker, defender, extra_damage, min_attack)
+	if blow["hit"] or not defender.abilities.has("counterattack_if_defended_in_melee"):
+		return blow
+	if not defender.can_attack or board.distance(attacker.coord, defender.coord) != 1:
+		return blow
+
+	var counter := _strike(defender, attacker)
+	blow["counterattack"] = counter
+	var outcome: String = counter["reason"] if counter["hit"] else "Нападающий защитился"
+	blow["reason"] = "%s контратакует (%d против %d). %s" % [
+		defender.name_ru, counter["damage"], counter["defense"], outcome]
+	return blow
 
 
 ## Ледяное копьё Льда (патч 7): действие, наносит 4 урона (плюс бонусы).
@@ -736,6 +958,11 @@ func _strike(attacker: Unit, defender: Unit, extra_damage: int = 0, min_attack: 
 		if attacker.abilities.has("black_flame") and board.terrain_at(defender.coord) == Board.TERRAIN_FOREST:
 			raw += 1
 		damage = raw + attack_bonus(attacker) + extra_damage
+	return _resolve_damage(attacker, defender, damage, shot_distance, true)
+
+
+func _resolve_damage(attacker: Unit, defender: Unit, damage: int, shot_distance: int,
+		trigger_explosion: bool) -> Dictionary:
 	var shield_bonus: int = 2 if defender.shield else 0
 	var raw_def: int = dice.d4()
 	if defender.abilities.has("crystal_gamble") and raw_def % 2 == 0:
@@ -748,31 +975,21 @@ func _strike(attacker: Unit, defender: Unit, extra_damage: int = 0, min_attack: 
 	if not result["hit"]:
 		return result
 
-	var owner_id := attacker.owner
 	if defender.no_wound:
-		var expl_cell := defender.coord
 		result["reason"] = "призванная фигура не имеет механики ранения — погибает"
-		_kill_or_reborn(defender, owner_id, result)
-		if result["killed"] and attacker.abilities.has("explosion"):
-			_explode_at(expl_cell, attacker)
+		_resolve_lethal_hit(attacker, defender, result, trigger_explosion)
 		return result
 
 	if defender.wounded:
-		var expl_cell := defender.coord
 		result["reason"] = "рана повторно — фигура покидает поле"
-		_kill_or_reborn(defender, owner_id, result)
-		if result["killed"] and attacker.abilities.has("explosion"):
-			_explode_at(expl_cell, attacker)
+		_resolve_lethal_hit(attacker, defender, result, trigger_explosion)
 		return result
 
 	var coin: String = dice.coin()
 	result["coin"] = coin
 	if coin == "black":
-		var expl_cell := defender.coord
 		result["reason"] = "чёрная сторона монеты — фигура погибает"
-		_kill_or_reborn(defender, owner_id, result)
-		if result["killed"] and attacker.abilities.has("explosion"):
-			_explode_at(expl_cell, attacker)
+		_resolve_lethal_hit(attacker, defender, result, trigger_explosion)
 	else:
 		defender.wounded = true
 		result["wounded"] = true
@@ -780,50 +997,81 @@ func _strike(attacker: Unit, defender: Unit, extra_damage: int = 0, min_attack: 
 	return result
 
 
-## Возрождение из кокона: если стоит — фигура переносится на его место живой.
-func _reborn_from_cocoon(unit: Unit) -> bool:
-	if not cocoon.has(unit.owner):
-		return false
-	var cell: Vector2i = cocoon[unit.owner]
-	cocoon.erase(unit.owner)
-	unit.coord = cell
-	unit.wounded = false
-	unit.no_wound = false
-	unit.armor_boost = 0
-	return true
+func _resolve_lethal_hit(attacker: Unit, defender: Unit, result: Dictionary, trigger_explosion: bool) -> void:
+	var center := defender.coord
+	var replica := _destroy_unit(defender, attacker.owner)
+	result["killed"] = true
+	if replica != null:
+		result["reborn"] = true
+		result["reason"] += ". Кокон создал здоровую копию"
+	if trigger_explosion and attacker.abilities.has("explosion"):
+		var follow_up := _explode_at(center, attacker, replica, int(result["damage"]))
+		if not follow_up.is_empty():
+			result["explosion"] = follow_up
+			result["reason"] += " " + str(follow_up["reason"])
 
 
 ## Взрыв (слияние Взрыв): при убийстве — ранит соседей цели.
-func _explode_at(coord: Vector2i, attacker: Unit) -> void:
+func _explode_at(coord: Vector2i, attacker: Unit, replica: Unit, damage: int) -> Dictionary:
+	if damage > 0:
+		for player in cocoon.keys():
+			if board.distance(coord, cocoon[player]) == 1:
+				cocoon.erase(player)
 	var victims: Array = []
 	for u in units:
-		if u.owner != attacker.owner and board.distance(coord, u.coord) == 1:
+		if u != replica and u.owner != attacker.owner and board.distance(coord, u.coord) == 1:
 			victims.append(u)
 	for u in victims:
 		if u.wounded:
-			_remove(u)
-			_add_score(attacker.owner, 1)
-			_gain_kill_resource(attacker.owner)
+			_destroy_unit(u, attacker.owner)
 		else:
 			u.wounded = true
+	if replica == null or board.distance(coord, replica.coord) != 1:
+		return {}
+	pending_attack = {"attacker": attacker, "defender": replica, "blast_damage": damage}
+	if can_defend_with_biomass(replica):
+		return {}
+	return resolve_attack()
 
 
-## Гибель с проверкой кокона: возрождение (без очков) или удаление (очки + ресурс).
-func _kill_or_reborn(defender: Unit, owner_id: int, result: Dictionary) -> void:
-	if _reborn_from_cocoon(defender):
-		result["killed"] = false
-		result["reborn"] = true
-		result["reason"] = "фигура возродилась из кокона"
-		return
-	result["killed"] = true
-	_remove(defender)
+func _resolve_blast_defense(attacker: Unit, replica: Unit, damage: int) -> Dictionary:
+	var result := _resolve_damage(attacker, replica, damage, 1, false)
+	result["kind"] = "explosion"
+	var outcome: String = result["reason"]
+	if outcome.is_empty():
+		outcome = "копия выдержала удар"
+	result["reason"] = "Взрыв, урон %d против защиты %d. %s" % [damage, result["defense"], outcome]
+	return result
+
+
+## Гибель от атаки или эффекта. Слияния по-прежнему убирают фигуры через _remove.
+func _destroy_unit(unit: Unit, owner_id: int, reward_resource: bool = true) -> Unit:
+	var replica: Unit
+	if cocoon.has(unit.owner):
+		var cell: Vector2i = cocoon[unit.owner]
+		cocoon.erase(unit.owner)
+		replica = unit.copy_unwounded(cell)
+		# Новый член отряда должен появиться до проверки потери флага.
+		units.append(replica)
+	_remove(unit)
 	_add_score(owner_id, 1)
-	_gain_kill_resource(owner_id)
+	if reward_resource:
+		_gain_kill_resource(owner_id)
+	return replica
+
+
+func _detach_unit(unit: Unit) -> void:
+	var owner_id := unit.owner
+	if unit.activated:
+		_removed_activations[owner_id] = int(_removed_activations.get(owner_id, 0)) + 1
+	if _acting_unit == unit:
+		_acting_unit = null
+	units.erase(unit)
 
 
 func _remove(unit: Unit) -> void:
 	var owner_id := unit.owner
-	units.erase(unit)
+	_detach_unit(unit)
 	graveyard.append(unit)
 	if str(factions.get(owner_id, "")) == "infected":
 		add_biomass(owner_id, BIOMASS_PER_LOSS)
@@ -844,7 +1092,8 @@ func biomass_of(player: int) -> int:
 
 
 func add_biomass(player: int, amount: int) -> void:
-	biomass[player] = mini(BIOMASS_MAX, biomass_of(player) + amount)
+	var bonus := biomass_artifact_bonus(player) if amount > 0 else 0
+	biomass[player] = mini(BIOMASS_MAX, biomass_of(player) + amount + bonus)
 
 
 func spend_biomass(player: int, amount: int) -> bool:
@@ -857,9 +1106,18 @@ func spend_biomass(player: int, amount: int) -> bool:
 
 
 ## Хватает ли биомассы на усиление атаки (+1 урон / +1 дальность).
-func can_empower_attack(player: int, damage_up: bool, range_up: bool) -> bool:
-	var cost := (BIOMASS_DAMAGE_COST if damage_up else 0) + (BIOMASS_RANGE_COST if range_up else 0)
-	return biomass_of(player) >= cost
+func can_empower_attack(player: int, damage_up: Variant, range_up: bool) -> bool:
+	var damage_boost := int(damage_up)
+	return (damage_boost >= 0 and damage_boost <= 1 + biomass_artifact_bonus(player)
+		and biomass_of(player) >= _biomass_attack_cost(damage_boost, range_up))
+
+
+func biomass_artifact_bonus(player: int) -> int:
+	return int(factions.get(player) == "infected" and has_artifact_effect(player))
+
+
+func _biomass_attack_cost(damage_boost: int, range_up: bool) -> int:
+	return damage_boost * BIOMASS_DAMAGE_COST + (BIOMASS_RANGE_COST if range_up else 0)
 
 
 # --- Эссенция нежити ----------------------------------------------------------
@@ -867,6 +1125,8 @@ func can_empower_attack(player: int, damage_up: bool, range_up: bool) -> bool:
 ## Стартовая эссенция нежити: 1 шт. (фракционный лист).
 func start_essence(player: int) -> void:
 	essence[player] = ESSENCE_START
+	if player == current_player:
+		essence_at_turn_start = ESSENCE_START
 
 
 func essence_of(player: int) -> int:
@@ -905,12 +1165,23 @@ func spend_energy(player: int, amount: int) -> bool:
 	return true
 
 
-## +1 активация в этот ход (патч 7). Раз в ход, тратит 1 энергию.
-func use_nature_energy(player: int) -> Dictionary:
+func can_use_nature_energy(player: int) -> Dictionary:
+	if player != current_player or factions.get(player) != "elves" or winner != 0:
+		return {"ok": false, "reason": "энергия природы доступна эльфам в свой ход"}
+	if not pending_attack.is_empty():
+		return {"ok": false, "reason": "сначала завершите атаку"}
 	if energy_of(player) < 1:
 		return {"ok": false, "reason": "нет энергии природы"}
 	if int(extra_activations.get(player, 0)) >= 1:
 		return {"ok": false, "reason": "энергия уже использована в этот ход"}
+	return {"ok": true, "reason": ""}
+
+
+## +1 активация в этот ход (патч 7). Раз в ход, тратит 1 энергию.
+func use_nature_energy(player: int) -> Dictionary:
+	var verdict := can_use_nature_energy(player)
+	if not verdict["ok"]:
+		return verdict
 	spend_energy(player, 1)
 	extra_activations[player] = 1
 	return {"ok": true, "reason": "+1 активация в этот ход"}
@@ -920,13 +1191,30 @@ func use_nature_energy(player: int) -> Dictionary:
 
 ## Одноразовая фишка: до конца хода эссенция — максимум, в конце хода
 ## возвращается к значению начала хода (патч 7).
-func use_urn_of_souls(player: int) -> Dictionary:
+func can_use_urn_of_souls(player: int) -> Dictionary:
+	if factions.get(player) != "undead":
+		return {"ok": false, "reason": "урна душ доступна только нежити"}
+	if player != current_player:
+		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	if winner != 0:
+		return {"ok": false, "reason": "партия завершена"}
+	if not pending_attack.is_empty():
+		return {"ok": false, "reason": "сначала завершите атаку"}
 	if bool(urn_used.get(player, false)):
 		return {"ok": false, "reason": "урна душ уже использована"}
-	if bool(urn_active.get(player, false)):
-		return {"ok": false, "reason": "урна уже активна в этот ход"}
+	return {"ok": true, "reason": ""}
+
+
+func urn_state(player: int) -> Dictionary:
+	return {"essence": essence_of(player), "available": can_use_urn_of_souls(player)["ok"],
+		"used": bool(urn_used.get(player, false))}
+
+
+func use_urn_of_souls(player: int) -> Dictionary:
+	var verdict := can_use_urn_of_souls(player)
+	if not verdict["ok"]:
+		return verdict
 	urn_used[player] = true
-	essence_before_urn[player] = essence_of(player)
 	essence[player] = ESSENCE_MAX
 	urn_active[player] = true
 	return {"ok": true, "reason": "до конца хода эссенция — максимум"}
@@ -958,7 +1246,7 @@ func can_place_barricade(player: int, coord: Vector2i) -> Dictionary:
 	if board.is_water(coord):
 		return {"ok": false, "reason": "на воду баррикаду ставить нельзя"}
 	var terrain: int = board.terrain_at(coord)
-	if terrain == Board.TERRAIN_FLAG or terrain == Board.TERRAIN_BARRICADE:
+	if terrain == Board.TERRAIN_FLAG or terrain == Board.TERRAIN_BARRICADE or has_cocoon(coord) or board.has_artifact(coord):
 		return {"ok": false, "reason": "клетка занята препятствием"}
 	if unit_at(coord) != null:
 		return {"ok": false, "reason": "клетка занята фигурой"}
@@ -985,8 +1273,9 @@ func place_barricade(player: int, coord: Vector2i) -> Dictionary:
 func can_attack_barricade(attacker: Unit, coord: Vector2i) -> Dictionary:
 	if board.terrain_at(coord) != Board.TERRAIN_BARRICADE:
 		return {"ok": false, "reason": "здесь нет баррикады"}
-	if attacker.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(attacker)
+	if not turn["ok"]:
+		return turn
 	if not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована"}
 	if not attacker.can_attack:
@@ -1009,17 +1298,36 @@ func attack_barricade(attacker: Unit, coord: Vector2i) -> Dictionary:
 
 # --- Кокон возрождения заражённых --------------------------------------------
 
-## Поставить кокон на соседнюю незанятую клетку от своей фигуры (патч 7).
-func can_place_cocoon(player: int, coord: Vector2i) -> Dictionary:
+func can_use_cocoon(player: int) -> Dictionary:
+	if factions.get(player) != "infected":
+		return {"ok": false, "reason": "кокон доступен только Заражённым"}
+	if player != current_player:
+		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	if winner != 0:
+		return {"ok": false, "reason": "партия завершена"}
+	if not pending_attack.is_empty():
+		return {"ok": false, "reason": "сначала завершите атаку"}
 	if cocoon.has(player):
 		return {"ok": false, "reason": "кокон уже стоит"}
+	if cocoon_used.get(player, false):
+		return {"ok": false, "reason": "фишка кокона уже израсходована"}
+	return {"ok": true, "reason": ""}
+
+
+## Поставить кокон на соседнюю незанятую клетку от своей фигуры (патч 7).
+func can_place_cocoon(player: int, coord: Vector2i) -> Dictionary:
+	var verdict := can_use_cocoon(player)
+	if not verdict["ok"]:
+		return verdict
 	if not board.has_cell(coord):
 		return {"ok": false, "reason": "клетка за пределами поля"}
 	if board.is_water(coord):
 		return {"ok": false, "reason": "на воду кокон ставить нельзя"}
+	if not board.is_passable(coord):
+		return {"ok": false, "reason": "клетка занята препятствием"}
 	if unit_at(coord) != null:
 		return {"ok": false, "reason": "клетка занята фигурой"}
-	if cocoon.values().has(coord):
+	if has_cocoon(coord):
 		return {"ok": false, "reason": "клетка занята коконом"}
 	var adjacent := false
 	for unit in units_of(player):
@@ -1036,6 +1344,7 @@ func place_cocoon(player: int, coord: Vector2i) -> Dictionary:
 	if not verdict["ok"]:
 		return verdict
 	cocoon[player] = coord
+	cocoon_used[player] = true
 	return {"ok": true, "reason": "кокон поставлен"}
 
 
@@ -1043,18 +1352,36 @@ func cocoon_of(player: int) -> Vector2i:
 	return cocoon.get(player, Vector2i(-999999, -999999))
 
 
+func has_cocoon(coord: Vector2i) -> bool:
+	return cocoon.values().has(coord)
+
+
+func cocoon_placements(player: int) -> Array[Vector2i]:
+	var targets: Array[Vector2i] = []
+	if not can_use_cocoon(player)["ok"]:
+		return targets
+	for unit in units_of(player):
+		for coord in board.neighbors(unit.coord):
+			if not targets.has(coord) and can_place_cocoon(player, coord)["ok"]:
+				targets.append(coord)
+	return targets
+
+
 ## Кокон уничтожается атакой любой силы (без броска и очков).
-func can_attack_cocoon(attacker: Unit, coord: Vector2i) -> Dictionary:
-	if not cocoon.values().has(coord):
+func can_attack_cocoon(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
+	if not has_cocoon(coord):
 		return {"ok": false, "reason": "здесь нет кокона"}
-	if attacker.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
-	if not attacker.activated:
+	var turn := _can_use_unit(attacker)
+	if not turn["ok"]:
+		return turn
+	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована"}
 	if not attacker.can_attack:
 		return {"ok": false, "reason": "эта фигура не может атаковать"}
 	if attacker.attacked:
 		return {"ok": false, "reason": "эта фигура уже атаковала"}
+	if attacker.acted and not attacker.abilities.has("heart_of_elements"):
+		return {"ok": false, "reason": "эта фигура уже потратила действие"}
 	if board.distance(attacker.coord, coord) != 1:
 		return {"ok": false, "reason": "атака только по соседней клетке"}
 	return {"ok": true, "reason": ""}
@@ -1089,12 +1416,44 @@ func spend_shield(player: int) -> bool:
 	return true
 
 
-func use_shield(player: int, unit: Unit) -> Dictionary:
+func _shield_block_reason(player: int) -> String:
+	if player != current_player or factions.get(player) != "elemental" or winner > 0:
+		return "магический щит доступен Эфиральду в свой ход"
+	if not pending_attack.is_empty():
+		return "сначала завершите атаку"
 	if shield_of(player) < 1:
-		return {"ok": false, "reason": "нет магических щитов"}
-	if unit.shield:
-		return {"ok": false, "reason": "щит уже поднят на этой фигуре"}
+		return "нет магических щитов"
+	if _shield_used_this_turn:
+		return "щит уже использован в этот ход"
+	return ""
+
+
+func _can_receive_shield(player: int, unit: Unit) -> bool:
+	return unit != null and unit.owner == player and (unit.elemental or unit.fusion) and not unit.shield
+
+
+func shield_control(player: int) -> Dictionary:
+	if player != current_player or factions.get(player) != "elemental" or winner > 0:
+		return {}
+	var reason := _shield_block_reason(player)
+	var targets: Array = []
+	if reason.is_empty():
+		for unit in units:
+			if _can_receive_shield(player, unit):
+				targets.append([unit.coord.x, unit.coord.y])
+		if targets.is_empty():
+			reason = "нет элементаля или слияния без щита"
+	return {"remaining": shield_of(player), "targets": targets, "ok": reason.is_empty(), "reason": reason}
+
+
+func use_shield(player: int, unit: Unit) -> Dictionary:
+	var reason := _shield_block_reason(player)
+	if not reason.is_empty():
+		return {"ok": false, "reason": reason}
+	if not units.has(unit) or not _can_receive_shield(player, unit):
+		return {"ok": false, "reason": "выберите своего элементаля или слияние без щита"}
 	spend_shield(player)
+	_shield_used_this_turn = true
 	unit.shield = true
 	return {"ok": true, "reason": "щит поднят (+2 к броне для следующей защиты)"}
 
@@ -1119,12 +1478,15 @@ func has_action(unit: Unit) -> bool:
 ## Общая проверка «фигура может действовать»: активирована, ход её игрока,
 ## ещё не атаковала и не действовала. Атака и действие исключают друг друга.
 func can_act(unit: Unit) -> Dictionary:
-	if unit.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
+	var turn := _can_use_unit(unit)
+	if not turn["ok"]:
+		return turn
 	if not unit.activated:
 		return {"ok": false, "reason": "фигура не активирована: она может только двигаться"}
 	if not has_action(unit):
 		return {"ok": false, "reason": "у фигуры нет действия"}
+	if unit.essence_surged:
+		return {"ok": false, "reason": "Всплеск уже выбран для атаки"}
 	if unit.attacked and not unit.abilities.has("heart_of_elements"):
 		return {"ok": false, "reason": "фигура уже атаковала"}
 	if unit.acted:
@@ -1152,7 +1514,7 @@ func can_resurrect_elemental(unit: Unit, at: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "возрождение только на соседнюю клетку"}
 	if not board.is_passable(at):
 		return {"ok": false, "reason": "клетка непроходима"}
-	if unit_at(at) != null:
+	if unit_at(at) != null or has_cocoon(at):
 		return {"ok": false, "reason": "клетка занята"}
 	return {"ok": true, "reason": ""}
 
@@ -1197,7 +1559,7 @@ func register_fusions(player: int, defs: Dictionary) -> void:
 
 ## Цена призыва/воскрешения по классу: пешка 2, командир 3. Король — нельзя
 ## (проверяется раньше).
-func _spell_cost(kind: String) -> int:
+func spell_cost(kind: String) -> int:
 	return ESSENCE_SUMMON_PAWN if kind == "pawn" else ESSENCE_SUMMON_COMMANDER
 
 
@@ -1210,7 +1572,7 @@ func _valid_spawn_cell(caster: Unit, at: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "призыв только на соседнюю клетку"}
 	if not board.is_passable(at):
 		return {"ok": false, "reason": "клетка непроходима"}
-	if unit_at(at) != null:
+	if unit_at(at) != null or has_cocoon(at):
 		return {"ok": false, "reason": "клетка занята"}
 	return {"ok": true, "reason": ""}
 
@@ -1226,7 +1588,7 @@ func can_summon(caster: Unit, unit_id: String, at: Vector2i) -> Dictionary:
 	var kind := str(defs[unit_id].get("kind", "pawn"))
 	if kind == "king":
 		return {"ok": false, "reason": "короля призвать нельзя"}
-	var cost := _spell_cost(kind)
+	var cost := spell_cost(kind)
 	if essence_of(caster.owner) < cost:
 		return {"ok": false, "reason": "не хватает эссенции: нужно %d, есть %d" % [cost, essence_of(caster.owner)]}
 	return _valid_spawn_cell(caster, at)
@@ -1237,7 +1599,7 @@ func summon(caster: Unit, unit_id: String, at: Vector2i) -> Dictionary:
 	if not verdict["ok"]:
 		return verdict
 	var def: Dictionary = summon_defs[caster.owner][unit_id]
-	var cost := _spell_cost(str(def.get("kind", "pawn")))
+	var cost := spell_cost(str(def.get("kind", "pawn")))
 	spend_essence(caster.owner, cost)
 	var unit := add_unit_from_data(caster.owner, at, def)
 	unit.no_wound = true
@@ -1257,7 +1619,7 @@ func can_resurrect(caster: Unit, target: Unit, at: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "воскрешать можно только свою фигуру"}
 	if target.kind == "king":
 		return {"ok": false, "reason": "короля воскресить нельзя"}
-	var cost := _spell_cost(target.kind)
+	var cost := spell_cost(target.kind)
 	if essence_of(caster.owner) < cost:
 		return {"ok": false, "reason": "не хватает эссенции: нужно %d, есть %d" % [cost, essence_of(caster.owner)]}
 	return _valid_spawn_cell(caster, at)
@@ -1267,7 +1629,7 @@ func resurrect(caster: Unit, target: Unit, at: Vector2i) -> Dictionary:
 	var verdict := can_resurrect(caster, target, at)
 	if not verdict["ok"]:
 		return verdict
-	var cost := _spell_cost(target.kind)
+	var cost := spell_cost(target.kind)
 	spend_essence(caster.owner, cost)
 	graveyard.erase(target)
 	target.coord = at
@@ -1301,17 +1663,54 @@ func slay(caster: Unit, target: Unit) -> Dictionary:
 	if not verdict["ok"]:
 		return verdict
 	spend_essence(caster.owner, ESSENCE_SLAY)
-	var owner_id := caster.owner
-	var name_ru := target.name_ru
-	_remove(target)
-	_add_score(owner_id, 1)
+	var reason := "заклинание уничтожило %s" % target.name_ru
+	if _destroy_unit(target, caster.owner, false) != null:
+		reason += ". Кокон создал здоровую копию"
 	caster.acted = true
-	return {"ok": true, "reason": "заклинание уничтожило %s" % name_ru}
+	return {"ok": true, "reason": reason}
+
+
+func necromancer_spells(caster: Unit) -> Array[Dictionary]:
+	var spells: Array[Dictionary] = []
+	var summons: Dictionary = summon_defs.get(caster.owner, {})
+	for id in summons:
+		var definition: Dictionary = summons[id]
+		spells.append({"type": "summon", "unit_id": id,
+			"label": "Призыв: %s" % definition["name"], "cost": spell_cost(str(definition["kind"]))})
+	for unit in graveyard:
+		if unit.owner == caster.owner and unit.kind != "king":
+			var figure_name := unit.name_ru if not unit.name_ru.is_empty() else "фигура"
+			spells.append({"type": "resurrect", "unit": unit,
+				"label": "Воскрешение: %s" % figure_name, "cost": spell_cost(unit.kind)})
+	spells.append({"type": "slay", "label": "Уничтожить фигуру", "cost": ESSENCE_SLAY})
+	for spell in spells:
+		spell["targets"] = necromancer_targets(caster, spell)
+		spell["available"] = not spell["targets"].is_empty()
+	return spells
+
+
+func necromancer_targets(caster: Unit, spell: Dictionary) -> Array[Vector2i]:
+	var targets: Array[Vector2i] = []
+	if spell["type"] == "slay":
+		for target in units:
+			if can_slay(caster, target)["ok"]:
+				targets.append(target.coord)
+		return targets
+
+	for coord in board.neighbors(caster.coord):
+		var verdict: Dictionary
+		if spell["type"] == "summon":
+			verdict = can_summon(caster, spell["unit_id"], coord)
+		else:
+			verdict = can_resurrect(caster, spell["unit"], coord)
+		if verdict["ok"]:
+			targets.append(coord)
+	return targets
 
 
 func attackable_targets(unit: Unit, extra_range: int = 0) -> Array[Unit]:
 	var result: Array[Unit] = []
-	if unit.owner != current_player or unit.attacked or unit.acted or not unit.activated:
+	if unit.owner != current_player or unit.turn_finished or unit.attacked or unit.acted or not unit.activated:
 		return result
 	for other in units:
 		if can_attack(unit, other, extra_range)["ok"]:
@@ -1378,17 +1777,20 @@ func flag_of(owner: int) -> Vector2i:
 
 ## Канон: флаг — препятствие с особым условием уничтожения, атакуется как
 ## обычная цель с соседней клетки, но только активированной фигурой.
-func can_attack_flag(attacker: Unit, coord: Vector2i) -> Dictionary:
+func can_attack_flag(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
 	if not flags.has(coord):
 		return {"ok": false, "reason": "здесь нет флага"}
-	if attacker.owner != current_player:
-		return {"ok": false, "reason": "сейчас ход другого игрока"}
-	if not attacker.activated:
+	var turn := _can_use_unit(attacker)
+	if not turn["ok"]:
+		return turn
+	if require_activation and not attacker.activated:
 		return {"ok": false, "reason": "фигура не активирована: она может только двигаться"}
 	if not attacker.can_attack:
 		return {"ok": false, "reason": "эта фигура не может атаковать"}
 	if attacker.attacked:
 		return {"ok": false, "reason": "эта фигура уже атаковала"}
+	if attacker.acted and not attacker.abilities.has("heart_of_elements"):
+		return {"ok": false, "reason": "эта фигура уже потратила действие"}
 	if flag_owner(coord) == attacker.owner:
 		return {"ok": false, "reason": "свой флаг не атакуют"}
 	if board.distance(attacker.coord, coord) != 1:
@@ -1432,6 +1834,57 @@ func _remove_flag_of(owner_id: int) -> void:
 			return
 
 
+func has_artifact_effect(player: int) -> bool:
+	return artifact_effects.has(player)
+
+
+func resolve_ethereald_artifact_at_start() -> void:
+	if board.artifact_position == null or not factions.values().has("elemental"):
+		return
+	board.artifact_position = null
+	for player in range(1, player_count + 1):
+		if factions.get(player) != "elemental":
+			artifact_effects.append(player)
+
+
+func can_attack_artifact(attacker: Unit, coord: Vector2i, require_activation: bool = true) -> Dictionary:
+	if not board.has_artifact(coord):
+		return {"ok": false, "reason": "здесь нет Артефакта"}
+	if round_number < 2:
+		return {"ok": false, "reason": "Артефакт можно атаковать с первой ночи"}
+	if round_number >= 5:
+		return {"ok": false, "reason": "Артефакт уже сработал"}
+	var verdict := _can_spend_attack(attacker, require_activation)
+	if not verdict["ok"]:
+		return verdict
+	var distance := board.distance(attacker.coord, coord)
+	if distance < 1 or distance > attack_range(attacker):
+		return {"ok": false, "reason": "Артефакт вне дальности атаки"}
+	return {"ok": true, "reason": ""}
+
+
+func attack_artifact(attacker: Unit, coord: Vector2i) -> Dictionary:
+	var verdict := can_attack_artifact(attacker, coord)
+	if not verdict["ok"]:
+		return {"destroyed": false, "roll": 0, "reason": verdict["reason"]}
+	attacker.attacked = true
+	var roll := dice.d4()
+	var need := 3 if attacker.is_king() else 4
+	if roll < need:
+		return {"destroyed": false, "roll": roll, "reason": "Бросок %d. Артефакт устоял (нужно %d)." % [roll, need]}
+	board.artifact_position = null
+	artifact_effects.append(attacker.owner)
+	return {"destroyed": true, "roll": roll, "reason": "Бросок %d. Игрок %d захватил Артефакт." % [roll, attacker.owner]}
+
+
+func _release_artifact() -> void:
+	if board.artifact_position == null or round_number != 5 or not is_day:
+		return
+	board.artifact_position = null
+	for player in range(1, player_count + 1):
+		artifact_effects.append(player)
+
+
 # --- Очки и ход -------------------------------------------------------------
 
 ## +1 за каждую свою фигуру на ключевой точке.
@@ -1466,15 +1919,19 @@ func _add_score(player: int, amount: int) -> void:
 
 
 func begin_turn() -> void:
+	_acting_unit = null
+	_removed_activations.clear()
+	_shield_used_this_turn = false
 	for unit in units:
 		unit.reset_turn_state()
 	extra_activations[current_player] = 0
+	essence_at_turn_start = essence_of(current_player)
 	points_collected_last = collect_points(current_player)
 
 
 func end_turn() -> void:
 	if bool(urn_active.get(current_player, false)):
-		essence[current_player] = int(essence_before_urn.get(current_player, 0))
+		essence[current_player] = essence_at_turn_start
 		urn_active[current_player] = false
 	pending_attack.clear()
 	current_player = (current_player % player_count) + 1
@@ -1482,6 +1939,7 @@ func end_turn() -> void:
 		turn_number += 1
 		round_number += 1
 		is_day = not is_day
+		_release_artifact()
 	begin_turn()
 
 
