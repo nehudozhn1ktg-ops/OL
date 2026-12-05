@@ -15,6 +15,7 @@ func _run() -> void:
 	_test_shield()
 	_test_teleport()
 	_test_shield_from_scene()
+	_test_teleport_from_scene()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
@@ -118,7 +119,47 @@ func _test_teleport() -> void:
 	lava.with_ability("lava_teleport")
 	_check("без активации нельзя", game.can_teleport(lava, Vector2i(2, 0))["ok"] == false)
 	game.activate(lava)
+	var enemy := game.add_unit(2, Vector2i(3, 0))
+	var barrier := Vector2i(1, 0)
+	game.board.set_terrain(barrier, Board.TERRAIN_BARRICADE)
+	_check("телепортация на баррикаду недоступна", not game.can_teleport(lava, barrier)["ok"])
 	_check("телепортация выполнена", game.teleport(lava, Vector2i(2, 0))["ok"])
 	_check("фигура переместилась", lava.coord == Vector2i(2, 0))
-	_check("фигура помечена двинутой", lava.moved)
-	_check("повторно нельзя", game.can_teleport(lava, Vector2i(3, 0))["ok"] == false)
+	_check("после телепортации ещё можно идти",
+		not lava.moved and game.move_unit(lava, Vector2i(2, 1)))
+	_check("телепортация расходует действие", lava.acted and not game.can_attack(lava, enemy)["ok"])
+	_check("повторно нельзя", not game.can_teleport(lava, Vector2i(2, 0))["ok"])
+
+	var second_game := _make_game()
+	var attacking := second_game.add_unit(1, Vector2i.ZERO).configure("cmd", 3, 2, 2)
+	attacking.with_ability("lava_teleport")
+	var defender := second_game.add_unit(2, Vector2i(1, 0))
+	second_game.activate(attacking)
+	second_game.attack(attacking, defender)
+	_check("после атаки телепортация недоступна",
+		not second_game.can_teleport(attacking, Vector2i(2, 0))["ok"])
+
+	var walker_game := _make_game()
+	var walker := walker_game.add_unit(1, Vector2i.ZERO).with_ability("lava_teleport")
+	_check("обычное движение можно сделать до телепортации",
+		walker_game.move_unit(walker, Vector2i(0, 1))
+		and walker_game.teleport(walker, Vector2i(0, 2), true)["ok"] and walker.acted)
+
+func _test_teleport_from_scene() -> void:
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	grid.game = _make_game()
+	grid.board = grid.game.board
+	var lava := grid.game.add_unit(1, Vector2i.ZERO).with_ability("lava_teleport")
+	grid.select_unit(lava)
+	var button := scene.find_child("LavaTeleport", true, false) as Button
+	_check("в локальной сцене доступна кнопка Лавы", button != null and button.is_visible_in_tree())
+	if button != null:
+		button.pressed.emit()
+		var cell := Vector2i(0, 2)
+		_check("подсвечена допустимая цель", grid.legal_cells.has(cell))
+		grid._click(cell)
+		_check("клик активирует Лаву и переносит на выбранную клетку",
+			lava.coord == cell and lava.activated and lava.acted and not lava.moved)
+	scene.free()

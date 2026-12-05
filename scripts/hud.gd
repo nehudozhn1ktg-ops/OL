@@ -33,6 +33,7 @@ var _btn_action: TextureButton
 var _btn_castle: Button
 var _btn_surge: Button
 var _btn_fusion: Button
+var _btn_teleport: Button
 var _spell_menu: PopupMenu
 var _stats: PanelContainer
 var _lbl_damage: Label
@@ -132,6 +133,10 @@ func _build_actions() -> void:
 	_btn_fusion.name = "Fusion"
 	_btn_fusion.pressed.connect(func(): grid.choose_fusion())
 	_btn_fusion.hide()
+	_btn_teleport = _boost_button(row, "Телепортация")
+	_btn_teleport.name = "LavaTeleport"
+	_btn_teleport.pressed.connect(func(): grid.choose_teleport())
+	_btn_teleport.hide()
 	_btn_surge = _boost_button(row, "Всплеск")
 	_btn_surge.name = "EssenceSurge"
 	_btn_surge.pressed.connect(func(): grid.choose_essence_surge())
@@ -520,7 +525,7 @@ func _on_tile_hovered_changed(coord: Vector2i, has_hover: bool) -> void:
 
 
 func _on_action_changed(mode: String) -> void:
-	if mode in ["castle", "fusion"]:
+	if mode in ["castle", "fusion", "teleport"]:
 		_actions.hide()
 	if grid.client != null:
 		_update_boost_visibility(mode)
@@ -614,6 +619,7 @@ func _refresh_plaque(unit: Unit) -> void:
 	_update_buttons(unit)
 	_btn_castle.visible = not grid.active_castle_cells().is_empty()
 	_btn_fusion.visible = not grid.fusion_cells().is_empty()
+	_btn_teleport.visible = not grid.teleport_cells().is_empty()
 	_refresh_surge_button()
 	_actions.visible = true
 	_actions.reset_size()
@@ -637,11 +643,13 @@ func _refresh_network_actions() -> void:
 	_btn_action.visible = grid.can_open_network_spells()
 	_btn_castle.visible = not grid.active_castle_cells().is_empty()
 	_btn_fusion.visible = not grid.fusion_cells().is_empty()
+	_btn_teleport.visible = not grid.teleport_cells().is_empty()
 	var biomass := grid.can_select_network_biomass()
 	_btn_move.visible = biomass
 	_btn_attack.visible = biomass
 	_refresh_surge_button()
-	_actions.visible = _btn_action.visible or _btn_castle.visible or _btn_fusion.visible or _btn_surge.visible or biomass
+	_actions.visible = _btn_action.visible or _btn_castle.visible or _btn_fusion.visible \
+		or _btn_teleport.visible or _btn_surge.visible or biomass
 	if not _actions.visible:
 		_spell_menu.hide()
 		return

@@ -90,6 +90,7 @@ func _test_room_factions() -> void:
 	_check("выбранный из меню Эфиральд применяет щит в обычной комнате",
 		int(host.state.get("shield_control", {}).get("remaining", 0)) == 2)
 	_test_fusion_on_board(server, clients, token)
+	_test_teleport_on_board(server, clients, token)
 	menu.free()
 	GameConfig.online = false
 	GameConfig.client = null
@@ -135,3 +136,26 @@ func _test_fusion_on_board(server: GameServer, clients: Array[GameClient], token
 		same = same and client.state["units"] == host.state["units"] and client.events.back().get("kind") == "fusion"
 	_check("все четыре клиента видят одинаковое поле и событие слияния", same)
 	scene.free()
+
+func _test_teleport_on_board(server: GameServer, clients: Array[GameClient], token: String) -> void:
+	var host := clients[0]
+	var game: Game = server.rooms[token]["game"]
+	var from := Vector2i(0, 0)
+	var target := Vector2i(1, 0)
+	var lava := game.add_unit(1, from).with_ability("lava_teleport")
+	game.board.set_terrain(from, Board.TERRAIN_GRASS)
+	game.board.set_terrain(target, Board.TERRAIN_GRASS)
+	clients[1].intent("teleport", {"from": [0, 0], "target": [1, 0]})
+	host.intent("teleport", {"from": [0, 0], "target": [99, 99]})
+	_pump(server, clients)
+	_check("чужой игрок и недопустимая цель не активируют Лаву",
+		lava.coord == from and not lava.activated)
+	host.intent("teleport", {"from": [0, 0], "target": [1, 0]})
+	_pump(server, clients)
+	_check("Лава телепортируется за оставшуюся активацию и сохраняет движение",
+		lava.coord == target and lava.acted and not lava.moved and game.activated_count(1) == 2)
+	var same := true
+	for client in clients:
+		same = same and client.state["units"] == host.state["units"]
+		same = same and client.events.back().get("kind") == "teleport"
+	_check("четыре клиента получили новое положение Лавы", same)

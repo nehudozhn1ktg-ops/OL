@@ -496,6 +496,46 @@ func _fuse_at(coord: Vector2i) -> void:
 		status.emit(result["reason"])
 
 
+func teleport_cells() -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	var targets: Array
+	if client != null:
+		if client.seat != int(client.state.get("current_player", 0)) or not network_defense().is_empty():
+			return cells
+		targets = _network_unit_at(_net_selected).get("teleport_targets", [])
+	else:
+		targets = game.teleport_targets(selected_unit)
+	for target in targets:
+		cells.append(Vector2i(int(target[0]), int(target[1])))
+	return cells
+
+
+func choose_teleport() -> void:
+	var targets := teleport_cells()
+	if targets.is_empty():
+		return
+	action_mode = "teleport"
+	legal_cells = targets
+	attack_targets.clear()
+	action_changed.emit(action_mode)
+	status.emit("Телепортация. Выберите подсвеченную клетку.")
+	queue_redraw()
+
+
+func _teleport_at(coord: Vector2i) -> void:
+	if not legal_cells.has(coord):
+		status.emit("Выберите подсвеченную клетку для телепортации.")
+		return
+	if client != null:
+		client.intent("teleport", {"from": [_net_selected.x, _net_selected.y], "target": [coord.x, coord.y]})
+		_clear_selection()
+		return
+	var result := game.teleport(selected_unit, coord, true)
+	if result["ok"]:
+		select_unit(selected_unit)
+	status.emit(result["reason"])
+
+
 func _active_castle_at(coord: Vector2i) -> void:
 	if not legal_cells.has(coord):
 		status.emit("Выберите подсвеченного союзника для рокировки.")
@@ -738,6 +778,9 @@ func _network_click(coord: Vector2i) -> void:
 	if action_mode == "fusion":
 		_fuse_at(coord)
 		return
+	if action_mode == "teleport":
+		_teleport_at(coord)
+		return
 	var clicked := _network_unit_at(coord)
 	if int(clicked.get("owner", 0)) == client.seat:
 		_attack_surge = false
@@ -896,7 +939,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion"]:
+			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion", "teleport"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -974,6 +1017,9 @@ func _click(coord: Vector2i) -> void:
 		return
 	if action_mode == "fusion":
 		_fuse_at(coord)
+		return
+	if action_mode == "teleport":
+		_teleport_at(coord)
 		return
 
 	var clicked := game.unit_at(coord)

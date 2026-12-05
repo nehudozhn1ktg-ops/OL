@@ -578,16 +578,22 @@ func fusion_targets(unit: Unit) -> Array:
 
 
 ## Телепортация Лавы на расстояние своего передвижения (патч 7).
-func can_teleport(unit: Unit, to: Vector2i) -> Dictionary:
+func can_teleport(unit: Unit, to: Vector2i, require_activation: bool = true) -> Dictionary:
+	if not units.has(unit) or winner > 0 or not pending_attack.is_empty():
+		return {"ok": false, "reason": "телепортация сейчас недоступна"}
 	var turn := _can_use_unit(unit)
 	if not turn["ok"]:
 		return turn
 	if not unit.abilities.has("lava_teleport"):
 		return {"ok": false, "reason": "телепортация доступна только Лаве"}
 	if not unit.activated:
-		return {"ok": false, "reason": "фигура не активирована"}
-	if unit.moved:
-		return {"ok": false, "reason": "фигура уже двигалась"}
+		if require_activation:
+			return {"ok": false, "reason": "фигура не активирована"}
+		var activation := can_activate(unit)
+		if not activation["ok"]:
+			return activation
+	if unit.attacked or unit.acted:
+		return {"ok": false, "reason": "фигура уже атаковала или выполнила действие"}
 	if not board.has_cell(to):
 		return {"ok": false, "reason": "за пределами поля"}
 	if unit_at(to) != null or has_cocoon(to):
@@ -595,18 +601,30 @@ func can_teleport(unit: Unit, to: Vector2i) -> Dictionary:
 	if not board.is_passable(to):
 		return {"ok": false, "reason": "клетка непроходима"}
 	var dist: int = board.distance(unit.coord, to)
-	if dist > move_value(unit):
+	if dist > unit.move:
 		return {"ok": false, "reason": "дальше, чем позволяет передвижение"}
 	return {"ok": true, "reason": ""}
 
 
-func teleport(unit: Unit, to: Vector2i) -> Dictionary:
-	var verdict := can_teleport(unit, to)
+func teleport(unit: Unit, to: Vector2i, activate_if_needed: bool = false) -> Dictionary:
+	var verdict := can_teleport(unit, to, not activate_if_needed)
 	if not verdict["ok"]:
 		return verdict
+	if not unit.activated:
+		activate(unit)
 	unit.coord = to
-	unit.moved = true
-	return {"ok": true, "reason": "телепортация выполнена"}
+	unit.acted = true
+	return {"ok": true, "reason": "Лава телепортировалась."}
+
+
+func teleport_targets(unit: Unit) -> Array:
+	var targets: Array = []
+	if unit == null or not unit.abilities.has("lava_teleport"):
+		return targets
+	for cell in board.within_radius(unit.coord, unit.move):
+		if can_teleport(unit, cell, false)["ok"]:
+			targets.append([cell.x, cell.y])
+	return targets
 
 
 ## Магнетизм: после движения притянуть свою пешку/командира на соседнюю клетку.
