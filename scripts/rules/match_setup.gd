@@ -6,6 +6,7 @@ extends RefCounted
 
 const MAP_PATH := "res://assets/maps/data/4ffa.json"
 const FACTIONS := ["infected", "undead", "people", "elves"]
+const PLAYABLE_FACTIONS := ["infected", "undead", "people", "elves", "elemental"]
 
 
 ## Клетки-флаги карты в детерминированном порядке.
@@ -45,4 +46,5 @@ static func place(game: Game, board: Board, factions: Dictionary) -> Dictionary:
 		elif faction_ids[player] == "elemental":
 			game.start_shield(player)
 			game.register_fusions(player, FactionData.fusions(FactionData.load_file("res://data/factions/elemental.json")))
+	game.resolve_ethereald_artifact_at_start()
 	return faction_ids
