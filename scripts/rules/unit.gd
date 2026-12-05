@@ -43,6 +43,7 @@ var attacked: bool = false
 var turn_finished: bool = false
 ## Рокировка (люди): фигура уже рокировалась в этот ход (раз за ход).
 var castled: bool = false
+var magnet_pull_used: bool = false
 var castle_damage_bonus: int = 0
 var essence_surged: bool = false
 
@@ -118,6 +119,7 @@ func reset_turn_state() -> void:
 	acted = false
 	turn_finished = false
 	castled = false
+	magnet_pull_used = false
 	castle_damage_bonus = 0
 	essence_surged = false
 	mp_left = move

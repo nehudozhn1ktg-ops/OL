@@ -280,6 +280,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_teleport(p, token, game, payload)
 		"ice_lance":
 			_ice_lance(p, token, game, payload)
+		"magnetism":
+			_magnetism(p, token, game, payload)
 		"resurrect_elemental":
 			_resurrect_elemental(p, token, game, payload)
 		"place_barricade":
@@ -533,6 +535,23 @@ func _ice_lance(p: Dictionary, token: String, game: Game, payload: Dictionary) -
 	_apply_attack_declaration(p, token, game, declaration)
 
 
+func _magnetism(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("ally")) 			or not _valid_coord(payload.get("to")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты притяжения"})
+		return
+	var magnet := game.unit_at(_coord(payload["from"]))
+	var ally := game.unit_at(_coord(payload["ally"]))
+	var result := game.pull_ally(magnet, ally, _coord(payload["to"]))
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	if game.pending_defender() != null:
+		_start_defense_window(token)
+	result["kind"] = "magnetism"
+	_broadcast(token, {"type": "event", "payload": result})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
 func _apply_attack_declaration(p: Dictionary, token: String, game: Game, declaration: Dictionary) -> void:
 	if not declaration["ok"]:
 		_send(p, {"type": "rejected", "reason": declaration["reason"]})
@@ -730,6 +749,7 @@ func _state(token: String) -> Dictionary:
 			"fusion_targets": game.fusion_targets(u),
 			"teleport_targets": game.teleport_targets(u),
 			"ice_lance_targets": game.ice_lance_targets(u),
+			"magnetism": game.magnetism_options(u),
 			"elemental_resurrection": game.elemental_resurrection(u),
 			"surge": game.essence_surge_choice(u),
 			"kind": u.kind})

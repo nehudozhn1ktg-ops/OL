@@ -115,6 +115,7 @@ func _test_room_factions() -> void:
 	_test_restore_archmage_on_board(server, clients, token)
 	_test_restore_elemental_on_board(server, clients, token)
 	_test_ice_lance_on_board(server, clients, token)
+	_test_magnetism_on_board(server, clients, token)
 	menu.free()
 	GameConfig.online = false
 	GameConfig.client = null
@@ -481,3 +482,44 @@ func _test_ice_lance_castling_on_board(server: GameServer, clients: Array[GameCl
 			var blow: Dictionary = client.events.back()
 			return int(blow.get("damage", -1)) == 4 and int(blow.get("defense", -1)) == expected)
 		and game.dice.d4() == 3)
+
+func _test_magnetism_on_board(server: GameServer, clients: Array[GameClient], token: String) -> void:
+	var host := clients[0]
+	var game: Game = server.rooms[token]["game"]
+	game.begin_turn()
+	var origin := Vector2i(2, 0)
+	var moved := Vector2i(2, 1)
+	var target := Vector2i(3, 0)
+	var destination := Vector2i(1, 2)
+	var magnet := game.add_unit(1, origin).with_ability("magnet_pull")
+	var ally := game.add_unit(1, target)
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients)
+	grid._click(origin)
+	grid._click(moved)
+	_pump(server, clients)
+	_check("сетевое движение Магнетизма без активации принято", magnet.coord == moved and not magnet.activated)
+	grid._click(moved)
+	var button := scene.find_child("Magnetism", true, false) as Button
+	_check("в сетевой сцене после движения доступно притяжение", button != null and button.is_visible_in_tree())
+	clients[1].intent("magnetism", {"from": [2, 1], "ally": [3, 0], "to": [1, 2]})
+	_pump(server, clients)
+	_check("чужой игрок не может притянуть союзника", ally.coord == target and not magnet.magnet_pull_used)
+	host.intent("magnetism", {"from": [2, 1], "ally": [3, 0], "to": [3, 0]})
+	_pump(server, clients)
+	_check("занятая клетка отклонена без расхода притяжения",
+		ally.coord == target and magnet.coord == moved and not magnet.magnet_pull_used)
+	if button != null:
+		button.pressed.emit()
+		grid._click(target)
+		_check("сеть предлагает свободную клетку рядом с Магнетизмом", grid.legal_cells.has(destination))
+		grid._click(destination)
+	_pump(server, clients)
+	_check("сервер притянул фигуру, её движение сохранено", ally.coord == destination and not ally.moved
+		and game.activated_count(1) == 0 and magnet.magnet_pull_used)
+	_check("четыре клиента видят притяжение", clients.all(func(client):
+		return client.state["units"] == host.state["units"] and client.events.back().get("kind") == "magnetism"))
+	scene.free()

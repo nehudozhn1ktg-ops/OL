@@ -73,6 +73,7 @@ var _net_selected: Vector2i = NO_NETWORK_SELECTION
 var _spell_activation_pending := false
 var _attack_surge := false
 var _resurrection_element := ""
+var _magnetism_ally := NO_NETWORK_SELECTION
 var _defense_reply_id := 0
 var _seen_defense_id := 0
 var _defense_deadline_ms := -1
@@ -658,6 +659,59 @@ func _ice_lance_at(coord: Vector2i) -> void:
 	_apply_attack_declaration(game.declare_ice_lance(selected_unit, coord, true))
 
 
+func magnetism_options() -> Dictionary:
+	if client != null:
+		if client.seat != int(client.state.get("current_player", 0)) or not network_defense().is_empty():
+			return {}
+		return _network_unit_at(_net_selected).get("magnetism", {})
+	return game.magnetism_options(selected_unit)
+
+
+func choose_magnetism() -> void:
+	var options := magnetism_options()
+	if options.is_empty():
+		return
+	action_mode = "magnetism_ally"
+	attack_targets.clear()
+	_magnetism_highlight(options["allies"])
+	action_changed.emit(action_mode)
+	status.emit("Выберите союзника.")
+
+
+func _magnetism_highlight(cells: Array) -> void:
+	legal_cells.clear()
+	for cell in cells:
+		legal_cells.append(Vector2i(int(cell[0]), int(cell[1])))
+	queue_redraw()
+
+
+func _magnetism_at(coord: Vector2i) -> void:
+	if not legal_cells.has(coord):
+		status.emit("Выберите подсвеченную цель притяжения.")
+		return
+	if action_mode == "magnetism_ally":
+		_magnetism_ally = coord
+		action_mode = "magnetism_cell"
+		_magnetism_highlight(magnetism_options().get("targets", []))
+		status.emit("Выберите соседнюю клетку.")
+		return
+	if client != null:
+		client.intent("magnetism", {"from": [_net_selected.x, _net_selected.y],
+			"ally": [_magnetism_ally.x, _magnetism_ally.y], "to": [coord.x, coord.y]})
+		_clear_selection()
+		return
+	var result := game.pull_ally(selected_unit, game.unit_at(_magnetism_ally), coord)
+	if result["ok"]:
+		select_unit(selected_unit)
+		if has_hover:
+			hovered_unit = game.unit_at(hovered)
+			unit_hovered_changed.emit(hovered_unit)
+		if game.pending_defender() != null:
+			_apply_attack_declaration({"ok": true, "needs_defense": true})
+			return
+	status.emit(result["reason"])
+
+
 func current_elemental_resurrection() -> Dictionary:
 	if client != null:
 		if client.seat != int(client.state.get("current_player", 0)) or not network_defense().is_empty():
@@ -966,6 +1020,9 @@ func _network_click(coord: Vector2i) -> void:
 	if action_mode == "ice_lance":
 		_ice_lance_at(coord)
 		return
+	if action_mode in ["magnetism_ally", "magnetism_cell"]:
+		_magnetism_at(coord)
+		return
 	if action_mode == "resurrect_elemental":
 		_resurrect_elemental_at(coord)
 		return
@@ -1137,7 +1194,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "barricade", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion", "teleport", "starting_fusion", "resurrect_elemental"]:
+			if result.get("kind") in ["spell", "cocoon", "barricade", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion", "teleport", "starting_fusion", "resurrect_elemental", "magnetism"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -1242,6 +1299,9 @@ func _click(coord: Vector2i) -> void:
 	if action_mode == "ice_lance":
 		_ice_lance_at(coord)
 		return
+	if action_mode in ["magnetism_ally", "magnetism_cell"]:
+		_magnetism_at(coord)
+		return
 	if action_mode == "resurrect_elemental":
 		_resurrect_elemental_at(coord)
 		return
@@ -1304,7 +1364,10 @@ func _click(coord: Vector2i) -> void:
 			_clear_selection()
 			status.emit("Фигура погибла от реакции укрепления.%s" % note)
 			return
-		if mover.activated and not mover.attacked:
+		if not game.magnetism_options(mover).is_empty():
+			select_unit(mover)
+			status.emit("Магнетизм передвинулся. Можно притянуть союзника.%s" % note)
+		elif mover.activated and not mover.attacked:
 			status.emit("Фигура перешла. Можно атаковать соседнюю цель или нажать пробел%s" % note)
 		else:
 			_clear_selection()
@@ -1320,6 +1383,7 @@ func _click(coord: Vector2i) -> void:
 
 func _clear_selection() -> void:
 	_resurrection_element = ""
+	_magnetism_ally = NO_NETWORK_SELECTION
 	_attack_surge = false
 	_net_selected = NO_NETWORK_SELECTION
 	_spell_activation_pending = false

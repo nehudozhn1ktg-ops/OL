@@ -713,34 +713,70 @@ func teleport_targets(unit: Unit) -> Array:
 	return targets
 
 
-## Магнетизм: после движения притянуть свою пешку/командира на соседнюю клетку.
-func can_pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
-	if not unit.abilities.has("magnet_pull"):
-		return {"ok": false, "reason": "магнетизм доступен только слиянию Магнетизм"}
+## Магнетизм после своего движения может один раз притянуть союзника (ADR-033).
+func _can_use_magnetism(unit: Unit) -> Dictionary:
+	if not units.has(unit) or not unit.abilities.has("magnet_pull"):
+		return {"ok": false, "reason": "притяжение доступно только Магнетизму"}
+	if winner != 0 or not pending_attack.is_empty():
+		return {"ok": false, "reason": "притяжение сейчас недоступно"}
 	var turn := _can_use_unit(unit)
 	if not turn["ok"]:
 		return turn
 	if not unit.moved:
 		return {"ok": false, "reason": "сначала передвиньте Магнетизм"}
-	if target == null or not units.has(target) or target == unit:
-		return {"ok": false, "reason": "нет такой фигуры"}
-	if target.owner != unit.owner:
-		return {"ok": false, "reason": "только свою фигуру"}
-	if target.kind != "pawn" and target.kind != "commander":
-		return {"ok": false, "reason": "только пешку или командира"}
-	if board.distance(unit.coord, to) != 1:
-		return {"ok": false, "reason": "только на соседнюю от Магнетизма клетку"}
-	if not board.is_passable(to) or unit_at(to) != null or has_cocoon(to):
-		return {"ok": false, "reason": "клетка занята или непроходима"}
+	if unit.magnet_pull_used:
+		return {"ok": false, "reason": "притяжение после этого движения уже использовано"}
 	return {"ok": true, "reason": ""}
+
+
+func _is_magnetism_ally(unit: Unit, target: Unit) -> bool:
+	return units.has(target) and target != unit and target.owner == unit.owner 		and target.kind in ["pawn", "commander"]
+
+
+func _is_magnetism_cell(unit: Unit, to: Vector2i) -> bool:
+	return board.distance(unit.coord, to) == 1 and board.is_passable(to) 		and unit_at(to) == null and not has_cocoon(to)
+
+
+func can_pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
+	var verdict := _can_use_magnetism(unit)
+	if not verdict["ok"]:
+		return verdict
+	if not _is_magnetism_ally(unit, target):
+		return {"ok": false, "reason": "выберите свою пешку или командира"}
+	if not _is_magnetism_cell(unit, to):
+		return {"ok": false, "reason": "выберите свободную соседнюю клетку у Магнетизма"}
+	return {"ok": true, "reason": ""}
+
+
+func magnetism_options(unit: Unit) -> Dictionary:
+	if not _can_use_magnetism(unit)["ok"]:
+		return {}
+	var allies := []
+	for target in units_of(unit.owner):
+		if _is_magnetism_ally(unit, target):
+			allies.append([target.coord.x, target.coord.y])
+	var targets := []
+	for cell in board.neighbors(unit.coord):
+		if _is_magnetism_cell(unit, cell):
+			targets.append([cell.x, cell.y])
+	if allies.is_empty() or targets.is_empty():
+		return {}
+	return {"allies": allies, "targets": targets}
 
 
 func pull_ally(unit: Unit, target: Unit, to: Vector2i) -> Dictionary:
 	var verdict := can_pull_ally(unit, target, to)
 	if not verdict["ok"]:
 		return verdict
+	unit.magnet_pull_used = true
 	target.coord = to
-	return {"ok": true, "reason": "фигура притянута"}
+	var reactions := _resolve_fort_reactions(target)
+	var reason := "Фигура притянута."
+	if not units.has(target):
+		reason = "Притянутая фигура погибла от реакции укрепления."
+	elif not reactions.is_empty():
+		reason += " Сработала реакция укрепления."
+	return {"ok": true, "reason": reason}
 
 
 # --- Бой --------------------------------------------------------------------
