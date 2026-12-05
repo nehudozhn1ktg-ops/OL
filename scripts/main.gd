@@ -8,7 +8,14 @@ extends Node2D
 func _ready() -> void:
 	grid.status.connect(_on_status)
 	hud.bind(grid)
-	hint.text = "Клик по фигуре — выбрать. Справа: передвижение, атака, действие. Пробел — передать ход."
+	if grid.can_choose_starting_fusion():
+		hint.text = "Выберите двух своих базовых элементалей или начните матч без слияния."
+	elif grid.starting_fusion_player() != 0:
+		hint.text = "Эфиральд выбирает слияние перед первым ходом."
+	elif grid.client != null:
+		hint.text = "Выберите свою фигуру. Пустая клетка — движение, фигура соперника — атака."
+	else:
+		hint.text = "Клик по фигуре — выбрать. Справа: передвижение, атака, действие. Пробел — передать ход."
 	if "--shot" in OS.get_cmdline_user_args():
 		_take_screenshot()
 

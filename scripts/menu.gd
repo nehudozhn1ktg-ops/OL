@@ -19,6 +19,8 @@ var _client: GameClient = null
 var _mode: String = ""   # "host" | "guest"
 var _join_token: String = ""
 var _sent: bool = false
+var _online_faction: OptionButton
+var _requested_faction := ""
 
 
 func _ready() -> void:
@@ -111,7 +113,7 @@ func _start(faction_id: String) -> void:
 			start = i
 			break
 	GameConfig.factions.clear()
-	for i in FACTIONS.size():
+	for i in MatchSetup.FACTIONS.size():
 		GameConfig.factions[i + 1] = FACTIONS[(start + i) % FACTIONS.size()]["id"]
 	get_tree().change_scene_to_file.call_deferred("res://scenes/main.tscn")
 
@@ -125,8 +127,22 @@ func _build_online(column: VBoxContainer) -> void:
 	var url_field := LineEdit.new()
 	url_field.text = GameConfig.server_url
 	url_field.placeholder_text = "адрес сервера (ws://...)"
-	url_field.custom_minimum_size = Vector2(560.0, 40.0)
-	column.add_child(url_field)
+	url_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	url_field.custom_minimum_size = Vector2(320.0, 40.0)
+	var connection_row := HBoxContainer.new()
+	connection_row.add_theme_constant_override("separation", 8)
+	connection_row.add_child(url_field)
+	_online_faction = OptionButton.new()
+	_online_faction.name = "OnlineFaction"
+	_online_faction.tooltip_text = "Фракция для онлайн-матча"
+	_online_faction.add_item("Автовыбор фракции")
+	_online_faction.set_item_metadata(0, "")
+	for faction in FACTIONS:
+		_online_faction.add_item(faction["name"])
+		_online_faction.set_item_metadata(_online_faction.item_count - 1, faction["id"])
+	_online_faction.select(0)
+	connection_row.add_child(_online_faction)
+	column.add_child(connection_row)
 
 	var host_btn := Button.new()
 	host_btn.text = "Онлайн: создать комнату"
@@ -158,6 +174,7 @@ func _build_online(column: VBoxContainer) -> void:
 
 
 func _connect_host(url: String) -> void:
+	_requested_faction = str(_online_faction.get_selected_metadata())
 	_client = GameClient.new()
 	GameConfig.client = _client
 	GameConfig.online = true
@@ -169,6 +186,7 @@ func _connect_host(url: String) -> void:
 
 
 func _connect_guest(url: String, token: String) -> void:
+	_requested_faction = str(_online_faction.get_selected_metadata())
 	_client = GameClient.new()
 	GameConfig.client = _client
 	GameConfig.online = true
@@ -189,10 +207,10 @@ func _process(_delta: float) -> void:
 		return
 	if not _sent:
 		if _mode == "host":
-			_client.create_room()
+			_client.create_room(_requested_faction)
 			_sent = true
 		elif _mode == "guest":
-			_client.join_room(_join_token)
+			_client.join_room(_join_token, _requested_faction)
 			_sent = true
 	var rej := _client.last("rejected")
 	if not rej.is_empty():
