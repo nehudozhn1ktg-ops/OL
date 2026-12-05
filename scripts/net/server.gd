@@ -266,6 +266,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_prepare_surge(p, token, game, payload)
 		"castle":
 			_castle(p, token, game, payload)
+		"fuse":
+			_fuse(p, token, game, payload)
 		"place_cocoon":
 			_place_cocoon(p, token, game, payload)
 		"use_magic_shield":
@@ -329,6 +331,19 @@ func _castle(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		_send(p, {"type": "rejected", "reason": result["reason"]})
 		return
 	result["kind"] = "castle"
+	_broadcast(token, {"type": "event", "payload": result})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _fuse(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты слияния"})
+		return
+	var result := game.fuse(game.unit_at(_coord(payload["from"])), game.unit_at(_coord(payload["target"])), true)
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	result["kind"] = "fusion"
 	_broadcast(token, {"type": "event", "payload": result})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
@@ -596,6 +611,7 @@ func _state(token: String) -> Dictionary:
 				and (u.activated or game.can_activate(u)["ok"]),
 			"turn_finished": u.turn_finished,
 			"shield": u.shield,
+			"fusion_targets": game.fusion_targets(u),
 			"surge": game.essence_surge_choice(u),
 			"kind": u.kind})
 	var cocoons: Array[Dictionary] = []

@@ -89,9 +89,49 @@ func _test_room_factions() -> void:
 		_pump(server, clients)
 	_check("выбранный из меню Эфиральд применяет щит в обычной комнате",
 		int(host.state.get("shield_control", {}).get("remaining", 0)) == 2)
+	_test_fusion_on_board(server, clients, token)
 	menu.free()
 	GameConfig.online = false
 	GameConfig.client = null
 	for client in clients:
 		client.ws.close()
 	server.stop()
+
+
+func _test_fusion_on_board(server: GameServer, clients: Array[GameClient], token: String) -> void:
+	var host := clients[0]
+	var game: Game = server.rooms[token]["game"]
+	var from: Array = []
+	var target: Array = []
+	for unit in host.state.get("units", []):
+		var candidates: Array = unit.get("fusion_targets", [])
+		if int(unit["owner"]) == 1 and not candidates.is_empty():
+			from = [int(unit["q"]), int(unit["r"])]
+			target = candidates[0]
+			break
+	_check("в обычном сетевом матче есть пара элементалей для слияния", not from.is_empty())
+	if from.is_empty():
+		return
+	var origin := Vector2i(int(from[0]), int(from[1]))
+	var destination := Vector2i(int(target[0]), int(target[1]))
+	host.intent("fuse", {"from": from, "target": from})
+	_pump(server, clients)
+	_check("ошибочная цель не тратит активацию", game.activated_count(1) == 0)
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	grid._click(origin)
+	var button := scene.find_child("Fusion", true, false) as Button
+	_check("кнопка слияния доступна через сетевое поле", button != null and button.is_visible_in_tree())
+	if button != null:
+		button.pressed.emit()
+		grid._click(destination)
+		_pump(server, clients)
+	var fused := game.unit_at(destination)
+	_check("сервер заменяет пару слиянием и тратит одну активацию", fused != null and fused.fusion
+		and game.unit_at(origin) == null and game.activated_count(1) == 1)
+	var same := true
+	for client in clients:
+		same = same and client.state["units"] == host.state["units"] and client.events.back().get("kind") == "fusion"
+	_check("все четыре клиента видят одинаковое поле и событие слияния", same)
+	scene.free()

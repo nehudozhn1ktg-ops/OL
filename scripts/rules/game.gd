@@ -520,14 +520,22 @@ func _fusion_for(a: Unit, b: Unit) -> String:
 	return ""
 
 
-func can_fuse(unit: Unit, target: Unit) -> Dictionary:
+func can_fuse(unit: Unit, target: Unit, require_activation: bool = true) -> Dictionary:
+	if not units.has(unit) or not units.has(target) or not pending_attack.is_empty():
+		return {"ok": false, "reason": "нет доступной пары для слияния"}
 	var turn := _can_use_unit(unit)
 	if not turn["ok"]:
 		return turn
 	if str(factions.get(unit.owner, "")) != "elemental":
 		return {"ok": false, "reason": "слияние доступно только Эфиральду"}
-	if not unit.activated:
+	if require_activation and not unit.activated:
 		return {"ok": false, "reason": "фигура не активирована"}
+	if not unit.activated:
+		var activation := can_activate(unit)
+		if not activation["ok"]:
+			return activation
+	if unit.attacked or unit.acted:
+		return {"ok": false, "reason": "фигура уже атаковала или выполнила действие"}
 	if target == null or target == unit or target.owner != unit.owner:
 		return {"ok": false, "reason": "цель — другой ваш элементаль"}
 	if not _is_elemental(unit) or not _is_elemental(target):
@@ -540,21 +548,33 @@ func can_fuse(unit: Unit, target: Unit) -> Dictionary:
 
 
 ## Слить двух соседних элементалей в слияние на месте цели.
-func fuse(unit: Unit, target: Unit) -> Dictionary:
-	var verdict := can_fuse(unit, target)
+func fuse(unit: Unit, target: Unit, activate_if_needed: bool = false) -> Dictionary:
+	var verdict := can_fuse(unit, target, not activate_if_needed)
 	if not verdict["ok"]:
 		return verdict
 	var fusion_id := _fusion_for(unit, target)
 	var def: Dictionary = fusion_defs[unit.owner].get(fusion_id, {})
 	var cell := target.coord
 	var owner := unit.owner
+	if not unit.activated:
+		activate(unit)
 	unit.acted = true
-	_remove(unit)
-	_remove(target)
+	_detach_unit(unit)
+	_detach_unit(target)
 	var fusion_unit := add_unit_from_data(owner, cell, def)
 	fusion_unit.no_wound = true
 	fusion_unit.fusion = true
-	return {"ok": true, "reason": "%s создано" % str(def.get("name", fusion_id))}
+	return {"ok": true, "reason": "Слияние «%s» создано." % str(def.get("name", fusion_id))}
+
+
+func fusion_targets(unit: Unit) -> Array:
+	var targets: Array = []
+	if not _is_elemental(unit) or unit.owner != current_player or winner > 0:
+		return targets
+	for cell in board.neighbors(unit.coord):
+		if can_fuse(unit, unit_at(cell), false)["ok"]:
+			targets.append([cell.x, cell.y])
+	return targets
 
 
 ## Телепортация Лавы на расстояние своего передвижения (патч 7).
@@ -1022,13 +1042,18 @@ func _destroy_unit(unit: Unit, owner_id: int, reward_resource: bool = true) -> U
 	return replica
 
 
-func _remove(unit: Unit) -> void:
+func _detach_unit(unit: Unit) -> void:
 	var owner_id := unit.owner
 	if unit.activated:
 		_removed_activations[owner_id] = int(_removed_activations.get(owner_id, 0)) + 1
 	if _acting_unit == unit:
 		_acting_unit = null
 	units.erase(unit)
+
+
+func _remove(unit: Unit) -> void:
+	var owner_id := unit.owner
+	_detach_unit(unit)
 	graveyard.append(unit)
 	if str(factions.get(owner_id, "")) == "infected":
 		add_biomass(owner_id, BIOMASS_PER_LOSS)
