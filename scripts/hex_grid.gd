@@ -75,6 +75,7 @@ var _attack_surge := false
 var _defense_reply_id := 0
 var _seen_defense_id := 0
 var _defense_deadline_ms := -1
+var _starting_fusion_deadline_ms := -1
 var _map_flag_cells: Array[Vector2i] = []
 
 
@@ -102,6 +103,7 @@ func _setup_local() -> void:
 	game.setup(board, null, GameConfig.player_count())
 	_place_demo_units()
 	game.resolve_ethereald_artifact_at_start()
+	game.prepare_starting_fusion()
 
 
 ## Онлайн-партия (NET-001): исходная карта локальная, объекты и ход — с сервера.
@@ -113,6 +115,7 @@ func _setup_network() -> void:
 	_sync_network_artifact()
 	_seen_defense_id = int(network_defense().get("id", 0))
 	_sync_network_defense_clock(network_defense())
+	_sync_starting_fusion_clock()
 	client.message_received.connect(_on_network_message)
 	set_process(true)
 
@@ -453,6 +456,72 @@ func choose_castling() -> void:
 	attack_targets.clear()
 	action_changed.emit(action_mode)
 	status.emit("Рокировка. Выберите подсвеченного союзника.")
+	queue_redraw()
+
+
+func starting_fusion_player() -> int:
+	if client != null:
+		return int(client.state.get("starting_fusion", {}).get("player", 0))
+	return game.starting_fusion_player if game != null else 0
+
+
+func can_choose_starting_fusion() -> bool:
+	var player := starting_fusion_player()
+	return player != 0 and (client == null or client.seat == player)
+
+
+func starting_fusion_seconds_remaining() -> int:
+	if _starting_fusion_deadline_ms < 0:
+		return -1
+	return ceili(maxi(0, _starting_fusion_deadline_ms - Time.get_ticks_msec()) / 1000.0)
+
+
+func _sync_starting_fusion_clock() -> void:
+	var remaining := int(client.state.get("starting_fusion", {}).get("remaining_ms", -1))
+	_starting_fusion_deadline_ms = Time.get_ticks_msec() + remaining if remaining >= 0 else -1
+
+
+func skip_starting_fusion() -> void:
+	if not can_choose_starting_fusion():
+		return
+	if client != null:
+		client.intent("skip_starting_fusion")
+	else:
+		game.skip_starting_fusion(starting_fusion_player())
+		status.emit("Матч начался без предстартового слияния.")
+	_clear_selection()
+
+
+func _starting_fusion_click(coord: Vector2i) -> void:
+	if not can_choose_starting_fusion():
+		status.emit("Эфиральд выбирает предстартовое слияние.")
+		return
+	if action_mode == "starting_fusion" and legal_cells.has(coord):
+		if client != null:
+			client.intent("starting_fusion", {"from": [_net_selected.x, _net_selected.y], "target": [coord.x, coord.y]})
+		else:
+			var result := game.starting_fusion(selected_unit, game.unit_at(coord))
+			status.emit(str(result["reason"]))
+		_clear_selection()
+		return
+
+	var targets: Array = []
+	if client != null:
+		targets = _network_unit_at(coord).get("fusion_targets", [])
+	else:
+		targets = game.fusion_targets(game.unit_at(coord))
+	if targets.is_empty():
+		status.emit("Слияние до первого хода. Выберите своего базового элементаля.")
+		return
+	if client != null:
+		_net_selected = coord
+	else:
+		selected_unit = game.unit_at(coord)
+	action_mode = "starting_fusion"
+	legal_cells.clear()
+	for target in targets:
+		legal_cells.append(Vector2i(int(target[0]), int(target[1])))
+	status.emit("Выберите второго элементаля. Слияние появится на его клетке.")
 	queue_redraw()
 
 
@@ -939,7 +1008,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion", "teleport"]:
+			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion", "teleport", "starting_fusion"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -961,6 +1030,15 @@ func _on_network_message(message: Dictionary) -> void:
 				network_selection_changed.emit()
 			status.emit(str(message.get("reason", "Сервер отклонил действие.")))
 		"state":
+			var had_starting_fusion := _starting_fusion_deadline_ms >= 0
+			_sync_starting_fusion_clock()
+			if not had_starting_fusion and _starting_fusion_deadline_ms >= 0:
+				if can_choose_starting_fusion():
+					status.emit("Выберите двух своих базовых элементалей или начните без слияния.")
+				else:
+					status.emit("Эфиральд выбирает слияние перед первым ходом.")
+			if action_mode == "starting_fusion" and starting_fusion_player() == 0:
+				_clear_selection()
 			_sync_network_flags()
 			_sync_network_artifact()
 			if has_hover:
@@ -982,6 +1060,8 @@ func _on_network_message(message: Dictionary) -> void:
 					else:
 						status.emit("Атака объявлена. Ждём ответа защитника.")
 				network_defense_changed.emit()
+			if action_mode == "starting_fusion":
+				return
 			if _net_selected != NO_NETWORK_SELECTION and (int(client.state.get("current_player", 0)) != client.seat
 					or int(client.state.get("winner", 0)) > 0
 					or int(_network_unit_at(_net_selected).get("owner", 0)) != client.seat):
@@ -996,6 +1076,9 @@ func _on_network_message(message: Dictionary) -> void:
 
 func _click(coord: Vector2i) -> void:
 	if not board.has_cell(coord):
+		return
+	if starting_fusion_player() != 0:
+		_starting_fusion_click(coord)
 		return
 	if client != null:
 		_network_click(coord)
@@ -1306,6 +1389,9 @@ func _raise_selected_shield(coord: Vector2i) -> void:
 
 
 func end_turn() -> void:
+	if starting_fusion_player() != 0:
+		status.emit("Сначала завершите предстартовый выбор Эфиральда.")
+		return
 	if client != null:
 		if not network_defense().is_empty():
 			status.emit("Дождитесь ответа защитника.")

@@ -11,6 +11,7 @@ extends RefCounted
 
 const MAX_SEATS := 4
 const DEFENSE_TIMEOUT_MS := 30000
+const STARTING_FUSION_TIMEOUT_MS := 30000
 
 var tcp: TCPServer = null
 ## invite_token -> {seats: {seat:int -> peer_id}}
@@ -47,6 +48,7 @@ func room_count() -> int:
 ## Один шаг сервера: принять новые соединения, разобрать входящие, вычистить
 ## закрытые. Зовётся в цикле (headless server) или из теста.
 func poll() -> void:
+	_expire_starting_fusions()
 	_expire_defense_waits()
 	while tcp != null and tcp.is_connection_available():
 		var ws := WebSocketPeer.new()
@@ -204,6 +206,9 @@ func _start_match(token: String) -> void:
 
 	var faction_ids := _assign_factions(room["faction_choices"])
 	MatchSetup.place(game, board, faction_ids)
+	game.prepare_starting_fusion()
+	if game.starting_fusion_player != 0:
+		room["starting_fusion_deadline_ms"] = Time.get_ticks_msec() + STARTING_FUSION_TIMEOUT_MS
 	room["game"] = game
 	room["board"] = board
 	room["factions"] = faction_ids
@@ -239,6 +244,9 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 		_send(p, {"type": "rejected", "reason": "матч не начат"})
 		return
 	var action := str(payload.get("action", ""))
+	if game.starting_fusion_player != 0:
+		_starting_fusion_intent(p, token, game, action, payload)
+		return
 	if action == "defend_attack":
 		_defend_attack(p, token, game, payload)
 		return
@@ -290,6 +298,41 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 				_send(p, {"type": "rejected", "reason": result["reason"]})
 		_:
 			_send(p, {"type": "rejected", "reason": "действие не поддерживается"})
+
+
+func _starting_fusion_intent(p: Dictionary, token: String, game: Game, action: String, payload: Dictionary) -> void:
+	var player := int(p["player"])
+	if player != game.starting_fusion_player or action not in ["starting_fusion", "skip_starting_fusion"]:
+		_send(p, {"type": "rejected", "reason": "дождитесь предстартового выбора Эфиральда"})
+		return
+	if action == "skip_starting_fusion":
+		game.skip_starting_fusion(player)
+		_finish_starting_fusion(token, "Эфиральд пропустил предстартовое слияние.")
+		return
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты слияния"})
+		return
+	var result := game.starting_fusion(game.unit_at(_coord(payload["from"])), game.unit_at(_coord(payload["target"])))
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	_finish_starting_fusion(token, str(result["reason"]))
+
+
+func _expire_starting_fusions() -> void:
+	var now := Time.get_ticks_msec()
+	for token in rooms:
+		var room: Dictionary = rooms[token]
+		if room.has("starting_fusion_deadline_ms") and int(room["starting_fusion_deadline_ms"]) <= now:
+			var game: Game = room["game"]
+			game.skip_starting_fusion(game.starting_fusion_player)
+			_finish_starting_fusion(token, "Время предстартового слияния истекло. Матч начался.", true)
+
+
+func _finish_starting_fusion(token: String, reason: String, timed_out: bool = false) -> void:
+	rooms[token].erase("starting_fusion_deadline_ms")
+	_broadcast(token, {"type": "event", "payload": {"kind": "starting_fusion", "reason": reason, "timed_out": timed_out}})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
 func _activate(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
@@ -660,6 +703,9 @@ func _state(token: String) -> Dictionary:
 		"biomass_bonus": game.biomass_artifact_bonus(game.current_player),
 		"shield_control": game.shield_control(game.current_player),
 	}
+	if game.starting_fusion_player != 0:
+		state["starting_fusion"] = {"player": game.starting_fusion_player,
+			"remaining_ms": maxi(0, int(rooms[token]["starting_fusion_deadline_ms"]) - Time.get_ticks_msec())}
 	if game.board.artifact_position != null:
 		var center: Vector2i = game.board.artifact_position
 		state["artifact"] = [center.x, center.y]

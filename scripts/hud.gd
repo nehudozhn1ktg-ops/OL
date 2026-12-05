@@ -101,6 +101,7 @@ func bind(grid_: HexGrid) -> void:
 		_btn_action.tooltip_text = "Заклинания Некроманта"
 		_refresh_network_defense()
 	_refresh_nature_energy()
+	_refresh_starting_fusion()
 
 
 # --- Построение --------------------------------------------------------------
@@ -309,6 +310,7 @@ func _build_tooltip() -> void:
 ## Кнопка «Конец хода» — правый верхний угол: на мобильных пробела нет.
 func _build_end_turn() -> void:
 	_btn_end = Button.new()
+	_btn_end.name = "EndTurn"
 	_btn_end.text = "Конец хода"
 	_btn_end.add_theme_font_size_override("font_size", 18)
 	_btn_end.add_theme_color_override("font_color", COLOR_TEXT)
@@ -329,8 +331,32 @@ func _build_end_turn() -> void:
 
 
 func _on_end_turn() -> void:
-	if grid != null:
+	if grid == null:
+		return
+	if grid.starting_fusion_player() != 0:
+		grid.skip_starting_fusion()
+	else:
 		grid.end_turn()
+	_refresh_starting_fusion()
+
+
+func _refresh_starting_fusion() -> void:
+	if grid == null:
+		return
+	var starting := grid.starting_fusion_player() != 0
+	_btn_end.offset_left = -300.0 if starting else -150.0
+	_btn_end.disabled = (starting and not grid.can_choose_starting_fusion()) 		or (grid.client != null and not grid.network_defense().is_empty())
+	if not starting:
+		_btn_end.text = "Конец хода"
+		return
+	_btn_end.text = "Начать без слияния" if grid.can_choose_starting_fusion() else "Эфиральд выбирает слияние"
+	var seconds := grid.starting_fusion_seconds_remaining()
+	if seconds >= 0:
+		_btn_end.text += " · %d с" % seconds
+	_btn_nature.hide()
+	_btn_urn.hide()
+	_btn_cocoon.hide()
+	_btn_magic_shield.hide()
 
 
 func _build_nature_energy() -> void:
@@ -855,6 +881,7 @@ func _process(_delta: float) -> void:
 	_refresh_urn()
 	_refresh_cocoon()
 	_refresh_magic_shield()
+	_refresh_starting_fusion()
 	if _tooltip.visible and _follow_mouse:
 		var mouse := get_global_mouse_position()
 		var view := get_viewport_rect().size

@@ -16,6 +16,7 @@ func _run() -> void:
 	_test_fusion_action()
 	_test_fusion_from_scene()
 	_test_restore_archmage()
+	_test_starting_fusion_from_scene()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
@@ -159,3 +160,40 @@ func _test_restore_archmage() -> void:
 	_check("восстановление расходует одну активацию", game.activated_count(1) == 1)
 	_check("восстановленный Архимаг использует оставшуюся активацию",
 		game.activate(archmage) and game.activated_count(1) == 2)
+
+func _test_starting_fusion_from_scene() -> void:
+	print("Предстартовое слияние")
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	grid.game = _make_game()
+	grid.board = grid.game.board
+	var game := grid.game
+	game.factions = {1: "people", 2: "elemental"}
+	game.register_fusions(2, FactionData.fusions(FactionData.load_file("res://data/factions/elemental.json")))
+	var first_player := game.add_unit(1, Vector2i(0, 1))
+	var fire := _elem(game, "el_fire", Vector2i.ZERO)
+	var earth := _elem(game, "el_earth", Vector2i(3, 0))
+	fire.owner = 2
+	earth.owner = 2
+	game.prepare_starting_fusion()
+	var hud: Hud = scene.get_node("UI/Hud")
+	hud._refresh_starting_fusion()
+	var skip := scene.find_child("EndTurn", true, false) as Button
+	_check("сцену можно начать без слияния через видимую кнопку",
+		skip != null and skip.is_visible_in_tree() and skip.text == "Начать без слияния")
+	_check("первый игрок ждёт решения Эфиральда на втором месте",
+		game.starting_fusion_player == 2 and not game.can_activate(first_player)["ok"])
+	game.end_turn()
+	_check("до выбора нельзя передать ход", game.current_player == 1)
+	grid._click(fire.coord)
+	_check("подсвечен дальний свой элементаль и исключён чужой",
+		grid.legal_cells.has(earth.coord) and not grid.legal_cells.has(first_player.coord))
+	grid._click(earth.coord)
+	var fusion := game.unit_at(earth.coord)
+	_check("две дальние фигуры слились на клетке второй без затрат активации",
+		fusion != null and fusion.unit_id == "lava" and not game.units.has(fire)
+		and not fusion.activated and game.activated_count(2) == 0)
+	_check("выбор больше не предлагают, первый игрок может начать ход",
+		game.starting_fusion_player == 0 and game.can_activate(first_player)["ok"])
+	scene.free()

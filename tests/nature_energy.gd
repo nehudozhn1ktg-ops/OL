@@ -81,6 +81,10 @@ func _test_local_menu_and_hud() -> void:
 	var hud: Hud = current_scene.get_node("UI/Hud")
 	var button := hud.get_node_or_null("NatureEnergy") as Button
 	_check("обычный запуск: четыре отряда по шесть фигур", grid.game.player_count == 4 and grid.game.units.size() == 24)
+	if grid.starting_fusion_player() != 0:
+		hud.get_node("EndTurn").pressed.emit()
+		await process_frame
+		await process_frame
 	_check("в интерфейсе эльфов есть энергия природы", button != null and button.visible)
 	if button == null:
 		return

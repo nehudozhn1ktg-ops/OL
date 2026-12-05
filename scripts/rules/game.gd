@@ -97,6 +97,8 @@ var graveyard: Array[Unit] = []
 var summon_defs: Dictionary = {}
 ## Слияния Эфиральда: player -> {fusion_id: Dictionary}.
 var fusion_defs: Dictionary = {}
+var starting_fusion_player: int = 0
+var _starting_fusion_offered: bool = false
 ## Отложенная атака (двухфазный бой, ADR-015): объявление → (ответ защитника) → бросок.
 ## Ключи: attacker, defender, extra_damage, min_attack. Пусто — атаки не объявлено.
 var pending_attack: Dictionary = {}
@@ -130,6 +132,8 @@ func setup(board_: Board, dice_: Dice = null, player_count_: int = 2) -> void:
 	graveyard.clear()
 	summon_defs.clear()
 	fusion_defs.clear()
+	starting_fusion_player = 0
+	_starting_fusion_offered = false
 	pending_attack.clear()
 	artifact_effects.clear()
 	winner = 0
@@ -261,6 +265,8 @@ func activated_count(player: int) -> int:
 
 
 func _can_use_unit(unit: Unit) -> Dictionary:
+	if starting_fusion_player != 0:
+		return {"ok": false, "reason": "сначала завершите предстартовое слияние"}
 	if unit.owner != current_player:
 		return {"ok": false, "reason": "сейчас ход другого игрока"}
 	if unit.turn_finished:
@@ -520,6 +526,42 @@ func _fusion_for(a: Unit, b: Unit) -> String:
 	return ""
 
 
+## Открыть необязательное слияние Эфиральда до первого хода.
+func prepare_starting_fusion() -> void:
+	if _starting_fusion_offered:
+		return
+	_starting_fusion_offered = true
+	for player in factions:
+		if factions[player] != "elemental":
+			continue
+		var roster := units_of(int(player))
+		for unit in roster:
+			if not _is_elemental(unit):
+				continue
+			for target in roster:
+				if _is_elemental(target) and unit != target and _fusion_for(unit, target) != "":
+					starting_fusion_player = int(player)
+					return
+
+
+func _can_starting_fuse(unit: Unit, target: Unit) -> bool:
+	return starting_fusion_player != 0 and _is_elemental(unit) and _is_elemental(target) 		and unit != target and unit.owner == starting_fusion_player and target.owner == unit.owner 		and units.has(unit) and units.has(target) and _fusion_for(unit, target) != ""
+
+
+func starting_fusion(unit: Unit, target: Unit) -> Dictionary:
+	if not _can_starting_fuse(unit, target):
+		return {"ok": false, "reason": "выберите двух своих базовых элементалей"}
+	starting_fusion_player = 0
+	return _merge_elementals(unit, target)
+
+
+func skip_starting_fusion(player: int) -> bool:
+	if starting_fusion_player == 0 or player != starting_fusion_player:
+		return false
+	starting_fusion_player = 0
+	return true
+
+
 func can_fuse(unit: Unit, target: Unit, require_activation: bool = true) -> Dictionary:
 	if not units.has(unit) or not units.has(target) or winner > 0 or not pending_attack.is_empty():
 		return {"ok": false, "reason": "нет доступной пары для слияния"}
@@ -572,9 +614,9 @@ func fuse(unit: Unit, target: Unit, activate_if_needed: bool = false) -> Diction
 	if not unit.activated:
 		activate(unit)
 	unit.acted = true
-	_detach_unit(unit)
-	_detach_unit(target)
 	if archmage != null:
+		_detach_unit(unit)
+		_detach_unit(target)
 		graveyard.erase(archmage)
 		archmage.coord = cell
 		archmage.reset_turn_state()
@@ -583,9 +625,16 @@ func fuse(unit: Unit, target: Unit, activate_if_needed: bool = false) -> Diction
 		archmage.armor_boost = 0
 		units.append(archmage)
 		return {"ok": true, "reason": "Архимаг восстановлен."}
+	return _merge_elementals(unit, target)
+
+
+func _merge_elementals(unit: Unit, target: Unit) -> Dictionary:
 	var fusion_id := _fusion_for(unit, target)
-	var def: Dictionary = fusion_defs[owner][fusion_id]
-	var fusion_unit := add_unit_from_data(owner, cell, def)
+	var def: Dictionary = fusion_defs[unit.owner][fusion_id]
+	var cell := target.coord
+	_detach_unit(unit)
+	_detach_unit(target)
+	var fusion_unit := add_unit_from_data(unit.owner, cell, def)
 	fusion_unit.no_wound = true
 	fusion_unit.fusion = true
 	return {"ok": true, "reason": "Слияние «%s» создано." % str(def.get("name", fusion_id))}
@@ -593,6 +642,12 @@ func fuse(unit: Unit, target: Unit, activate_if_needed: bool = false) -> Diction
 
 func fusion_targets(unit: Unit) -> Array:
 	var targets: Array = []
+	if starting_fusion_player != 0:
+		if _is_elemental(unit) and unit.owner == starting_fusion_player:
+			for target in units_of(starting_fusion_player):
+				if _can_starting_fuse(unit, target):
+					targets.append([target.coord.x, target.coord.y])
+		return targets
 	if unit == null or not (_is_elemental(unit) or unit.fusion) or unit.owner != current_player or winner > 0:
 		return targets
 	for cell in board.neighbors(unit.coord):
@@ -1954,6 +2009,8 @@ func begin_turn() -> void:
 
 
 func end_turn() -> void:
+	if starting_fusion_player != 0:
+		return
 	if bool(urn_active.get(current_player, false)):
 		essence[current_player] = essence_at_turn_start
 		urn_active[current_player] = false

@@ -11,6 +11,8 @@ func _init() -> void:
 
 func _run() -> void:
 	_test_room_factions()
+	_test_starting_fusion_flow(true)
+	_test_starting_fusion_flow(false)
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
 
@@ -81,6 +83,25 @@ func _test_room_factions() -> void:
 		same = same and client.state.get("factions", {}) == factions and not client.state.has("artifact")
 		same = same and effects.map(func(value): return int(value)) == [2, 3, 4]
 	_check("четыре клиента с первого снимка видят фракции и получателей Артефакта", same)
+	_check("все четыре клиента видят предстартовый выбор",
+		clients.all(func(client): return int(client.state.get("starting_fusion", {}).get("player", 0)) == 1))
+	var game: Game = server.rooms[token]["game"]
+	host.intent("end_turn")
+	clients[1].intent("skip_starting_fusion")
+	_pump(server, clients)
+	_check("ход и чужой пропуск отклонены до решения Эфиральда",
+		game.current_player == 1 and game.starting_fusion_player == 1)
+	var start_scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(start_scene)
+	var skip := start_scene.find_child("EndTurn", true, false) as Button
+	_check("сетевая сцена предлагает пропустить слияние", skip != null and skip.is_visible_in_tree() and skip.text.begins_with("Начать без слияния"))
+	if skip != null:
+		skip.pressed.emit()
+	_pump(server, clients)
+	_check("после пропуска у всех начался первый ход",
+		game.current_player == 1 and game.starting_fusion_player == 0
+		and clients.all(func(client): return not client.state.has("starting_fusion")))
+	start_scene.free()
 	_check("у выбранного Эфиральда доступен Магический щит",
 		int(host.state.get("shield_control", {}).get("remaining", 0)) == 3)
 	var targets: Array = host.state.get("shield_control", {}).get("targets", [])
@@ -202,3 +223,98 @@ func _test_restore_archmage_on_board(server: GameServer, clients: Array[GameClie
 		same = same and client.events.back().get("reason") == "Архимаг восстановлен."
 	_check("все четыре клиента видят возвращение Архимага", same)
 	scene.free()
+
+func _test_starting_fusion_flow(wait_for_timeout: bool) -> void:
+	var server := GameServer.new()
+	var port := PORT + (1 if wait_for_timeout else 2)
+	_check("сервер предстартового выбора запущен", server.listen(port) == OK)
+	var url := "ws://127.0.0.1:%d/" % port
+	var clients: Array[GameClient] = []
+	for index in 4:
+		var client := GameClient.new()
+		client.connect_to_server(url)
+		clients.append(client)
+	_pump(server, clients)
+	for index in clients.size():
+		clients[index].hello("игрок %d" % index)
+	_pump(server, clients)
+	var host := clients[0]
+	host.create_room("people")
+	_pump(server, clients)
+	var token := host.room_token
+	clients[1].join_room(token, "elemental")
+	clients[2].join_room(token, "infected")
+	clients[3].join_room(token, "elves")
+	_pump(server, clients)
+	var timer: Dictionary = host.state.get("starting_fusion", {})
+	_check("механика ждёт Эфиральд на втором месте до 30 секунд",
+		int(timer.get("player", 0)) == 2 and GameServer.STARTING_FUSION_TIMEOUT_MS == 30000
+		and int(timer.get("remaining_ms", 0)) in range(25000, 30001))
+	var room: Dictionary = server.rooms[token]
+	var game: Game = room["game"]
+	if wait_for_timeout:
+		_check_starting_fusion_timeout(server, clients, room, game)
+	else:
+		_check_starting_fusion_reconnect(server, clients, host, room, game, url)
+	for client in clients:
+		client.ws.close()
+	server.stop()
+
+func _check_starting_fusion_timeout(server: GameServer, clients: Array[GameClient], room: Dictionary, game: Game) -> void:
+	var before := game.units.size()
+	if "--real-starting-fusion-timeout" in OS.get_cmdline_user_args():
+		var deadline := int(room["starting_fusion_deadline_ms"])
+		while game.starting_fusion_player != 0 and Time.get_ticks_msec() < deadline + 1500:
+			_pump(server, clients)
+		print("  Таймер автопропуска: %d мс." % (Time.get_ticks_msec() - deadline + GameServer.STARTING_FUSION_TIMEOUT_MS))
+	else:
+		room["starting_fusion_deadline_ms"] = Time.get_ticks_msec() - 1
+	_pump(server, clients)
+	_check("автопропуск оставляет отряд целым и запускает первый ход",
+		game.units.size() == before and game.current_player == 1 and game.starting_fusion_player == 0)
+	_check("все клиенты получили автопропуск", clients.all(func(client):
+		return not client.state.has("starting_fusion") and client.events.back().get("timed_out", false)))
+
+
+func _check_starting_fusion_reconnect(server: GameServer, clients: Array[GameClient], host: GameClient,
+		room: Dictionary, game: Game, url: String) -> void:
+	var original_id := clients[1].guest_id
+	var deadline := int(room["starting_fusion_deadline_ms"])
+	clients[1].ws.close()
+	_pump(server, clients)
+	var player := GameClient.new()
+	player.connect_to_server(url)
+	clients[1] = player
+	_pump(server, clients)
+	player.resume("игрок 1", original_id)
+	_pump(server, clients)
+	_check("переподключение вернуло игрока к тому же предстартовому таймеру",
+		player.seat == 2 and int(player.state.get("starting_fusion", {}).get("player", 0)) == 2
+		and int(room["starting_fusion_deadline_ms"]) == deadline)
+	var pair: Array[Unit] = []
+	for unit in game.units_of(2):
+		if unit.elemental:
+			pair.append(unit)
+	var from := pair[0].coord
+	var target := pair[1].coord
+	host.intent("starting_fusion", {"from": [from.x, from.y], "target": [target.x, target.y]})
+	_pump(server, clients)
+	_check("игрок первого хода не может выбрать за Эфиральд", game.starting_fusion_player == 2)
+	GameConfig.online = true
+	GameConfig.client = player
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	grid._click(from)
+	_check("переподключившийся Эфиральд может выбрать слияние на поле", grid.legal_cells.has(target))
+	grid._click(target)
+	_pump(server, clients)
+	var created := game.unit_at(target)
+	_check("сетевая пара слита без активации, первый ход остался у первого места",
+		created != null and created.fusion and created.owner == 2 and game.unit_at(from) == null
+		and game.current_player == 1 and game.activated_count(2) == 0)
+	_check("четыре клиента получили итог предстартового слияния", clients.all(func(client):
+		return not client.state.has("starting_fusion") and client.state.get("units") == host.state.get("units")))
+	scene.free()
+	GameConfig.online = false
+	GameConfig.client = null
