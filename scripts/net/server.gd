@@ -278,6 +278,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_fuse(p, token, game, payload)
 		"teleport":
 			_teleport(p, token, game, payload)
+		"resurrect_elemental":
+			_resurrect_elemental(p, token, game, payload)
 		"place_cocoon":
 			_place_cocoon(p, token, game, payload)
 		"use_magic_shield":
@@ -402,6 +404,24 @@ func _teleport(p: Dictionary, token: String, game: Game, payload: Dictionary) ->
 		_send(p, {"type": "rejected", "reason": result["reason"]})
 		return
 	result["kind"] = "teleport"
+	_broadcast(token, {"type": "event", "payload": result})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
+func _resurrect_elemental(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("from")) or not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты возрождения"})
+		return
+	var element := str(payload.get("element", ""))
+	if element.is_empty():
+		_send(p, {"type": "rejected", "reason": "выберите элементаля"})
+		return
+	var archmage := game.unit_at(_coord(payload["from"]))
+	var result := game.resurrect_elemental(archmage, _coord(payload["target"]), element, true)
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	result["kind"] = "resurrect_elemental"
 	_broadcast(token, {"type": "event", "payload": result})
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
@@ -671,6 +691,7 @@ func _state(token: String) -> Dictionary:
 			"shield": u.shield,
 			"fusion_targets": game.fusion_targets(u),
 			"teleport_targets": game.teleport_targets(u),
+			"elemental_resurrection": game.elemental_resurrection(u),
 			"surge": game.essence_surge_choice(u),
 			"kind": u.kind})
 	var cocoons: Array[Dictionary] = []

@@ -113,6 +113,7 @@ func _test_room_factions() -> void:
 	_test_fusion_on_board(server, clients, token)
 	_test_teleport_on_board(server, clients, token)
 	_test_restore_archmage_on_board(server, clients, token)
+	_test_restore_elemental_on_board(server, clients, token)
 	menu.free()
 	GameConfig.online = false
 	GameConfig.client = null
@@ -318,3 +319,52 @@ func _check_starting_fusion_reconnect(server: GameServer, clients: Array[GameCli
 	scene.free()
 	GameConfig.online = false
 	GameConfig.client = null
+
+func _test_restore_elemental_on_board(server: GameServer, clients: Array[GameClient], token: String) -> void:
+	var host := clients[0]
+	var game: Game = server.rooms[token]["game"]
+	var from := Vector2i.ZERO
+	var target := Vector2i(-1, 0)
+	var archmage := game.unit_at(from)
+	var fallen: Unit
+	for unit in game.units_of(1):
+		if unit.elemental:
+			fallen = unit
+			break
+	_check("для сетевого возрождения есть Архимаг и базовый элементаль",
+		archmage != null and archmage.abilities.has("heart_of_elements") and fallen != null)
+	if archmage == null or fallen == null:
+		return
+	var active_before := game.activated_count(1)
+	game._remove(fallen)
+	game.board.set_terrain(target, Board.TERRAIN_GRASS)
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients)
+	host.intent("resurrect_elemental", {"from": [0, 0], "target": [-1, 0], "element": "unknown"})
+	clients[1].intent("resurrect_elemental", {"from": [0, 0], "target": [-1, 0], "element": fallen.unit_id})
+	_pump(server, clients)
+	_check("неизвестный элемент и чужая заявка не расходуют активацию",
+		game.activated_count(1) == active_before and not archmage.acted and game.graveyard.has(fallen))
+
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	grid._click(from)
+	var button := scene.find_child("RestoreElemental", true, false) as Button
+	var menu := scene.find_child("RestoreElementalMenu", true, false) as PopupMenu
+	_check("сетевая сцена предлагает готовое действие Архимага",
+		button != null and menu != null and button.is_visible_in_tree())
+	if button != null and menu != null:
+		button.pressed.emit()
+		for index in menu.item_count:
+			if menu.get_item_metadata(index) == fallen.unit_id:
+				menu.id_pressed.emit(index)
+				break
+		grid._click(target)
+		_pump(server, clients)
+		menu.hide()
+	_check("сервер возродил выбранного элементаля, Архимаг потратил действие",
+		game.unit_at(target) == fallen and archmage.acted and game.activated_count(1) == active_before + 1)
+	_check("на всех клиентах обновлено поле и показано событие", clients.all(func(client):
+		return client.state["units"] == host.state["units"] and client.events.back().get("kind") == "resurrect_elemental"))
+	scene.free()

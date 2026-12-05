@@ -99,6 +99,7 @@ var summon_defs: Dictionary = {}
 var fusion_defs: Dictionary = {}
 var starting_fusion_player: int = 0
 var _starting_fusion_offered: bool = false
+var _merged_elementals: Array[Unit] = []
 ## Отложенная атака (двухфазный бой, ADR-015): объявление → (ответ защитника) → бросок.
 ## Ключи: attacker, defender, extra_damage, min_attack. Пусто — атаки не объявлено.
 var pending_attack: Dictionary = {}
@@ -134,6 +135,7 @@ func setup(board_: Board, dice_: Dice = null, player_count_: int = 2) -> void:
 	fusion_defs.clear()
 	starting_fusion_player = 0
 	_starting_fusion_offered = false
+	_merged_elementals.clear()
 	pending_attack.clear()
 	artifact_effects.clear()
 	winner = 0
@@ -632,6 +634,8 @@ func _merge_elementals(unit: Unit, target: Unit) -> Dictionary:
 	var fusion_id := _fusion_for(unit, target)
 	var def: Dictionary = fusion_defs[unit.owner][fusion_id]
 	var cell := target.coord
+	_merged_elementals.append(unit)
+	_merged_elementals.append(target)
 	_detach_unit(unit)
 	_detach_unit(target)
 	var fusion_unit := add_unit_from_data(unit.owner, cell, def)
@@ -1573,48 +1577,90 @@ func can_act(unit: Unit) -> Dictionary:
 	return {"ok": true, "reason": ""}
 
 
-## Архимаг: возродить погибшего элементаля на соседней клетке (патч 7).
-func can_resurrect_elemental(unit: Unit, at: Vector2i) -> Dictionary:
-	if not unit.abilities.has("heart_of_elements"):
+func _element_present(player: int, element_id: String) -> bool:
+	var definitions: Dictionary = fusion_defs.get(player, {})
+	for unit in units_of(player):
+		if _is_elemental(unit) and unit.unit_id == element_id:
+			return true
+		if unit.fusion and definitions.get(unit.unit_id, {}).get("elements", []).has(element_id):
+			return true
+	return false
+
+
+func _resurrectable_elementals(player: int) -> Dictionary:
+	var choices := {}
+	for unit: Unit in graveyard + _merged_elementals:
+		if unit.owner == player and _is_elemental(unit) and not choices.has(unit.unit_id) 				and not _element_present(player, unit.unit_id):
+			choices[unit.unit_id] = unit
+	return choices
+
+
+func _can_cast_elemental_resurrection(archmage: Unit, require_activation: bool) -> Dictionary:
+	if not units.has(archmage) or not archmage.abilities.has("heart_of_elements"):
 		return {"ok": false, "reason": "действие только для Архимага"}
-	var verdict := can_act(unit)
+	if winner > 0 or not pending_attack.is_empty():
+		return {"ok": false, "reason": "возрождение сейчас недоступно"}
+	if not archmage.activated and not require_activation:
+		return can_activate(archmage)
+	return can_act(archmage)
+
+
+func _elemental_resurrection_cell(archmage: Unit, at: Vector2i) -> bool:
+	return board.distance(archmage.coord, at) == 1 and board.is_passable(at) 		and unit_at(at) == null and not has_cocoon(at)
+
+
+func elemental_resurrection(archmage: Unit) -> Dictionary:
+	if not _can_cast_elemental_resurrection(archmage, false)["ok"]:
+		return {}
+	var choices := _resurrectable_elementals(archmage.owner)
+	if choices.is_empty():
+		return {}
+	var cells := []
+	for cell in board.neighbors(archmage.coord):
+		if _elemental_resurrection_cell(archmage, cell):
+			cells.append([cell.x, cell.y])
+	if cells.is_empty():
+		return {}
+	var options := []
+	for element: Unit in choices.values():
+		options.append({"id": element.unit_id, "name": element.name_ru})
+	return {"options": options, "targets": cells}
+
+
+## Архимаг: вернуть отсутствующий элемент на соседнюю свободную клетку (ADR-031).
+func can_resurrect_elemental(archmage: Unit, at: Vector2i, element_id: String = "",
+		require_activation: bool = true) -> Dictionary:
+	var verdict := _can_cast_elemental_resurrection(archmage, require_activation)
 	if not verdict["ok"]:
 		return verdict
-	var target: Unit = null
-	for g in graveyard:
-		if g.owner == unit.owner and g.elemental:
-			target = g
-			break
-	if target == null:
-		return {"ok": false, "reason": "нет погибших элементалей"}
-	if not board.has_cell(at):
-		return {"ok": false, "reason": "клетка за пределами поля"}
-	if board.distance(unit.coord, at) != 1:
-		return {"ok": false, "reason": "возрождение только на соседнюю клетку"}
-	if not board.is_passable(at):
-		return {"ok": false, "reason": "клетка непроходима"}
-	if unit_at(at) != null or has_cocoon(at):
-		return {"ok": false, "reason": "клетка занята"}
+	if not _elemental_resurrection_cell(archmage, at):
+		return {"ok": false, "reason": "выберите соседнюю свободную клетку"}
+	var choices := _resurrectable_elementals(archmage.owner)
+	if choices.is_empty() or (not element_id.is_empty() and not choices.has(element_id)):
+		return {"ok": false, "reason": "выбранный элемент уже на поле или недоступен"}
 	return {"ok": true, "reason": ""}
 
 
-func resurrect_elemental(unit: Unit, at: Vector2i) -> Dictionary:
-	var verdict := can_resurrect_elemental(unit, at)
+func resurrect_elemental(archmage: Unit, at: Vector2i, element_id: String = "",
+		activate_if_needed: bool = false) -> Dictionary:
+	var verdict := can_resurrect_elemental(archmage, at, element_id, not activate_if_needed)
 	if not verdict["ok"]:
 		return verdict
-	var target: Unit = null
-	for g in graveyard:
-		if g.owner == unit.owner and g.elemental:
-			target = g
-			break
+	var choices := _resurrectable_elementals(archmage.owner)
+	var target: Unit = choices.values()[0] if element_id.is_empty() else choices[element_id]
+	if not archmage.activated:
+		activate(archmage)
 	graveyard.erase(target)
+	_merged_elementals.erase(target)
 	target.coord = at
 	target.reset_turn_state()
 	target.wounded = false
+	target.shield = false
+	target.armor_boost = 0
 	target.no_wound = true
 	units.append(target)
-	unit.acted = true
-	return {"ok": true, "reason": "%s возрождён" % target.name_ru}
+	archmage.acted = true
+	return {"ok": true, "reason": "%s возвращается на поле." % target.name_ru}
 
 
 ## Погибшие фигуры игрока — кандидаты на воскрешение.

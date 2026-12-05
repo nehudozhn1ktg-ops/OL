@@ -34,6 +34,8 @@ var _btn_castle: Button
 var _btn_surge: Button
 var _btn_fusion: Button
 var _btn_teleport: Button
+var _btn_restore_elemental: Button
+var _elemental_menu: PopupMenu
 var _spell_menu: PopupMenu
 var _stats: PanelContainer
 var _lbl_damage: Label
@@ -138,6 +140,15 @@ func _build_actions() -> void:
 	_btn_teleport.name = "LavaTeleport"
 	_btn_teleport.pressed.connect(func(): grid.choose_teleport())
 	_btn_teleport.hide()
+	_btn_restore_elemental = _boost_button(row, "Возродить элементаля")
+	_btn_restore_elemental.name = "RestoreElemental"
+	_btn_restore_elemental.pressed.connect(_show_elemental_menu)
+	_btn_restore_elemental.hide()
+	_elemental_menu = PopupMenu.new()
+	_elemental_menu.name = "RestoreElementalMenu"
+	_elemental_menu.id_pressed.connect(func(index: int):
+		grid.choose_element_for_resurrection(str(_elemental_menu.get_item_metadata(index))))
+	add_child(_elemental_menu)
 	_btn_surge = _boost_button(row, "Всплеск")
 	_btn_surge.name = "EssenceSurge"
 	_btn_surge.pressed.connect(func(): grid.choose_essence_surge())
@@ -551,7 +562,7 @@ func _on_tile_hovered_changed(coord: Vector2i, has_hover: bool) -> void:
 
 
 func _on_action_changed(mode: String) -> void:
-	if mode in ["castle", "fusion", "teleport"]:
+	if mode in ["castle", "fusion", "teleport", "resurrect_elemental"]:
 		_actions.hide()
 	if grid.client != null:
 		_update_boost_visibility(mode)
@@ -640,12 +651,14 @@ func _update_boost_visibility(mode: String) -> void:
 
 func _refresh_plaque(unit: Unit) -> void:
 	if unit == null:
+		_elemental_menu.hide()
 		_actions.visible = false
 		return
 	_update_buttons(unit)
 	_btn_castle.visible = not grid.active_castle_cells().is_empty()
 	_btn_fusion.visible = not grid.fusion_cells().is_empty()
 	_btn_teleport.visible = not grid.teleport_cells().is_empty()
+	_btn_restore_elemental.visible = not grid.current_elemental_resurrection().is_empty()
 	_refresh_surge_button()
 	_actions.visible = true
 	_actions.reset_size()
@@ -670,12 +683,15 @@ func _refresh_network_actions() -> void:
 	_btn_castle.visible = not grid.active_castle_cells().is_empty()
 	_btn_fusion.visible = not grid.fusion_cells().is_empty()
 	_btn_teleport.visible = not grid.teleport_cells().is_empty()
+	_btn_restore_elemental.visible = not grid.current_elemental_resurrection().is_empty()
+	if not _btn_restore_elemental.visible:
+		_elemental_menu.hide()
 	var biomass := grid.can_select_network_biomass()
 	_btn_move.visible = biomass
 	_btn_attack.visible = biomass
 	_refresh_surge_button()
 	_actions.visible = _btn_action.visible or _btn_castle.visible or _btn_fusion.visible \
-		or _btn_teleport.visible or _btn_surge.visible or biomass
+		or _btn_teleport.visible or _btn_restore_elemental.visible or _btn_surge.visible or biomass
 	if not _actions.visible:
 		_spell_menu.hide()
 		return
@@ -708,9 +724,9 @@ func _position_boost_panels() -> void:
 
 func _update_buttons(unit: Unit) -> void:
 	_btn_move.disabled = unit.turn_finished or unit.moved
-	_btn_attack.disabled = unit.turn_finished or unit.attacked or unit.acted or not unit.can_attack
-	# «Действие» показываем только когда оно реализовано у фигуры (cast_spell).
-	var has_action := grid.game.has_action(unit)
+	var is_archmage := unit.abilities.has("heart_of_elements")
+	_btn_attack.disabled = unit.turn_finished or unit.attacked or (unit.acted and not is_archmage) or not unit.can_attack
+	var has_action := grid.game.has_action(unit) and not is_archmage
 	_btn_action.visible = has_action
 	_btn_action.disabled = unit.turn_finished or unit.attacked or unit.acted or unit.essence_surged
 
@@ -840,6 +856,19 @@ func _show_spell_menu() -> void:
 		_spell_menu.set_item_disabled(index, not spell["available"])
 	var position_below := _actions.get_screen_position() + Vector2(0.0, _actions.size.y + 4.0)
 	_spell_menu.popup(Rect2i(Vector2i(position_below), Vector2i(280, 0)))
+
+
+func _show_elemental_menu() -> void:
+	var options: Array = grid.current_elemental_resurrection().get("options", [])
+	if options.is_empty():
+		return
+	_elemental_menu.clear()
+	for option in options:
+		var index := _elemental_menu.item_count
+		_elemental_menu.add_item(str(option["name"]), index)
+		_elemental_menu.set_item_metadata(index, option["id"])
+	var position_below := _actions.get_screen_position() + Vector2(0.0, _actions.size.y + 4.0)
+	_elemental_menu.popup(Rect2i(Vector2i(position_below), Vector2i(190, 0)))
 
 
 func _refresh_resource() -> void:

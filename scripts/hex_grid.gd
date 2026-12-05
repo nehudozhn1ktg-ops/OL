@@ -72,6 +72,7 @@ var client: GameClient = null
 var _net_selected: Vector2i = NO_NETWORK_SELECTION
 var _spell_activation_pending := false
 var _attack_surge := false
+var _resurrection_element := ""
 var _defense_reply_id := 0
 var _seen_defense_id := 0
 var _defense_deadline_ms := -1
@@ -605,6 +606,46 @@ func _teleport_at(coord: Vector2i) -> void:
 	status.emit(result["reason"])
 
 
+func current_elemental_resurrection() -> Dictionary:
+	if client != null:
+		if client.seat != int(client.state.get("current_player", 0)) or not network_defense().is_empty():
+			return {}
+		return _network_unit_at(_net_selected).get("elemental_resurrection", {})
+	if pending_defense:
+		return {}
+	return game.elemental_resurrection(selected_unit)
+
+
+func choose_element_for_resurrection(element_id: String) -> void:
+	var choice := current_elemental_resurrection()
+	if not choice.get("options", []).any(func(option): return option["id"] == element_id):
+		return
+	_resurrection_element = element_id
+	action_mode = "resurrect_elemental"
+	legal_cells.clear()
+	for cell in choice["targets"]:
+		legal_cells.append(Vector2i(int(cell[0]), int(cell[1])))
+	attack_targets.clear()
+	action_changed.emit(action_mode)
+	status.emit("Выберите соседнюю подсвеченную клетку для элементаля.")
+	queue_redraw()
+
+
+func _resurrect_elemental_at(coord: Vector2i) -> void:
+	if not legal_cells.has(coord):
+		status.emit("Выберите подсвеченную клетку для элементаля.")
+		return
+	if client != null:
+		client.intent("resurrect_elemental", {"from": [_net_selected.x, _net_selected.y],
+			"target": [coord.x, coord.y], "element": _resurrection_element})
+		_clear_selection()
+		return
+	var result := game.resurrect_elemental(selected_unit, coord, _resurrection_element, true)
+	if result["ok"]:
+		select_unit(selected_unit)
+	status.emit(str(result["reason"]))
+
+
 func _active_castle_at(coord: Vector2i) -> void:
 	if not legal_cells.has(coord):
 		status.emit("Выберите подсвеченного союзника для рокировки.")
@@ -850,6 +891,9 @@ func _network_click(coord: Vector2i) -> void:
 	if action_mode == "teleport":
 		_teleport_at(coord)
 		return
+	if action_mode == "resurrect_elemental":
+		_resurrect_elemental_at(coord)
+		return
 	var clicked := _network_unit_at(coord)
 	if int(clicked.get("owner", 0)) == client.seat:
 		_attack_surge = false
@@ -1008,7 +1052,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion", "teleport", "starting_fusion"]:
+			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion", "teleport", "starting_fusion", "resurrect_elemental"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -1104,6 +1148,9 @@ func _click(coord: Vector2i) -> void:
 	if action_mode == "teleport":
 		_teleport_at(coord)
 		return
+	if action_mode == "resurrect_elemental":
+		_resurrect_elemental_at(coord)
+		return
 
 	var clicked := game.unit_at(coord)
 	if clicked != null and clicked.owner == game.current_player:
@@ -1184,6 +1231,7 @@ func _click(coord: Vector2i) -> void:
 
 
 func _clear_selection() -> void:
+	_resurrection_element = ""
 	_attack_surge = false
 	_net_selected = NO_NETWORK_SELECTION
 	_spell_activation_pending = false
