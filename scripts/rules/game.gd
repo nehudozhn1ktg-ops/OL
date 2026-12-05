@@ -2,6 +2,7 @@ extends RefCounted
 class_name Game
 
 const MIN_ATTACK_DAMAGE := 1
+const ICE_LANCE_DAMAGE := 4
 
 ## Партия по правилам 0.7.1.
 ##
@@ -941,9 +942,7 @@ func _queue_attack(attacker: Unit, defender: Unit, extra_damage: int, min_attack
 
 ## Защитник отложенной атаки (или null, если атака не объявлена).
 func pending_defender() -> Unit:
-	if pending_attack.is_empty():
-		return null
-	return pending_attack["defender"] as Unit
+	return pending_attack.get("defender") as Unit
 
 
 ## Может ли защитник отложенной атаки ответить биомассой: +1 броня к этой защите.
@@ -978,6 +977,11 @@ func resolve_attack() -> Dictionary:
 		return {"hit": false, "damage": 0, "defense": 0, "killed": false,
 			"wounded": false, "coin": "", "reason": "нет объявленной атаки"}
 	var attacker: Unit = pending_attack["attacker"]
+	if pending_attack.has("obstacle"):
+		var target: Vector2i = pending_attack["target"]
+		var kind: String = pending_attack["obstacle"]
+		pending_attack.clear()
+		return _resolve_ice_lance_obstacle(attacker, target, kind)
 	var defender: Unit = pending_attack["defender"]
 	if pending_attack.has("blast_damage"):
 		var blast_damage: int = pending_attack["blast_damage"]
@@ -1008,28 +1012,49 @@ func _resolve_attack_strike(attacker: Unit, defender: Unit, extra_damage: int,
 
 ## Ледяной шип заменяет атаку и использует обычную защиту (ADR-032).
 func can_ice_lance(unit: Unit, defender: Unit, require_activation: bool = true) -> Dictionary:
+	if not units.has(defender):
+		return {"ok": false, "reason": "на клетке нет цели для шипа"}
+	return _can_ice_lance_at(unit, defender.coord, require_activation)
+
+
+func _can_ice_lance_at(unit: Unit, target: Vector2i, require_activation: bool) -> Dictionary:
 	if not units.has(unit) or not unit.abilities.has("ice_lance"):
 		return {"ok": false, "reason": "ледяной шип доступен Льду"}
 	if winner != 0 or not pending_attack.is_empty():
 		return {"ok": false, "reason": "ледяной шип сейчас недоступен"}
-	if not units.has(defender):
-		return {"ok": false, "reason": "на клетке нет цели для шипа"}
 	if not require_activation and not unit.activated:
 		var activation := can_activate(unit)
 		if not activation["ok"]:
 			return activation
-	return can_attack(unit, defender, 0, require_activation)
+	if has_flag(target) or board.has_artifact(target):
+		return {"ok": false, "reason": "для флага и Артефакта нужен бросок атаки"}
+	var defender := unit_at(target)
+	if defender != null:
+		return can_attack(unit, defender, 0, require_activation)
+	if not board.has_barricade(target) and not has_cocoon(target):
+		return {"ok": false, "reason": "на клетке нет цели для шипа"}
+	var verdict := _can_spend_attack(unit, require_activation)
+	if not verdict["ok"]:
+		return verdict
+	var distance := board.distance(unit.coord, target)
+	if distance < 1 or distance > attack_range(unit):
+		return {"ok": false, "reason": "препятствие дальше дальности шипа"}
+	return {"ok": true, "reason": ""}
 
 
 func declare_ice_lance(unit: Unit, target: Vector2i, activate_if_needed: bool = false) -> Dictionary:
-	var defender := unit_at(target)
-	var verdict := can_ice_lance(unit, defender, not activate_if_needed)
+	var verdict := _can_ice_lance_at(unit, target, not activate_if_needed)
 	if not verdict["ok"]:
 		return verdict
 	if not unit.activated:
 		activate(unit)
 	unit.acted = true
-	return _queue_attack(unit, defender, 0, 1, 4)
+	var defender := unit_at(target)
+	if defender != null:
+		return _queue_attack(unit, defender, 0, 1, ICE_LANCE_DAMAGE)
+	pending_attack = {"attacker": unit, "target": target,
+		"obstacle": "barricade" if board.has_barricade(target) else "cocoon"}
+	return {"ok": true, "needs_defense": false, "reason": ""}
 
 
 func ice_lance_targets(unit: Unit) -> Array:
@@ -1037,9 +1062,17 @@ func ice_lance_targets(unit: Unit) -> Array:
 	if unit == null or not unit.abilities.has("ice_lance"):
 		return targets
 	for cell in board.within_radius(unit.coord, attack_range(unit)):
-		if can_ice_lance(unit, unit_at(cell), false)["ok"]:
+		if _can_ice_lance_at(unit, cell, false)["ok"]:
 			targets.append([cell.x, cell.y])
 	return targets
+
+
+func _resolve_ice_lance_obstacle(attacker: Unit, target: Vector2i, kind: String) -> Dictionary:
+	var damage := maxi(MIN_ATTACK_DAMAGE, _fixed_attack_damage(attacker, target, ICE_LANCE_DAMAGE))
+	var destroyed := board.remove_barricade(target) if kind == "barricade" else _remove_cocoon_at(target)
+	var reason := "Баррикада разрушена." if kind == "barricade" else "Кокон разрушен."
+	return {"kind": kind, "destroyed": destroyed, "damage": damage, "defense": 0,
+		"reason": reason if destroyed else "На клетке уже нет цели для шипа."}
 
 
 func ice_lance(unit: Unit, defender: Unit) -> Dictionary:
@@ -1538,11 +1571,15 @@ func attack_cocoon(attacker: Unit, coord: Vector2i) -> Dictionary:
 	if not verdict["ok"]:
 		return {"destroyed": false, "reason": verdict["reason"]}
 	attacker.attacked = true
-	for player in cocoon.keys():
-		if cocoon[player] == coord:
-			cocoon.erase(player)
-			break
+	_remove_cocoon_at(coord)
 	return {"destroyed": true, "reason": "кокон разрушен"}
+
+
+func _remove_cocoon_at(coord: Vector2i) -> bool:
+	for player in cocoon:
+		if cocoon[player] == coord:
+			return cocoon.erase(player)
+	return false
 
 
 # --- Магический щит Эфиральда ------------------------------------------------

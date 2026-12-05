@@ -918,7 +918,7 @@ func _finish_attack(defense_note: String = "") -> void:
 	var blow := game.resolve_attack()
 	var text := "Атака: урон %d против защиты %d. %s" % [
 		blow["damage"], blow["defense"], blow["reason"]]
-	if blow.get("kind") == "explosion":
+	if blow.get("kind") in ["explosion", "barricade", "cocoon"]:
 		text = str(blow["reason"])
 	if not defense_note.is_empty():
 		text = defense_note + ". " + text

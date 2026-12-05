@@ -380,7 +380,7 @@ func _test_ice_lance_on_board(server: GameServer, clients: Array[GameClient], to
 	game.board.set_terrain(origin, Board.TERRAIN_GRASS)
 	game.board.set_terrain(target, Board.TERRAIN_GRASS)
 	var ice := game.add_unit(1, origin).configure("commander", 3, 9, 2)
-	ice.with_ability("ice_lance")
+	ice.with_ability("ice_lance").with_ability("bolt_range_bonus")
 	var infected := game.add_unit(4, target).configure("pawn", 2, 0, 2)
 	var before := game.biomass_of(4)
 	game.dice.force([2, 3])
@@ -403,6 +403,10 @@ func _test_ice_lance_on_board(server: GameServer, clients: Array[GameClient], to
 	_check("шип в сети ждёт ответа цели и тратит активацию",
 		game.pending_defender() == infected and ice.acted and game.activated_count(1) == 1
 		and int(defense.get("player", 0)) == 4 and int(defense.get("remaining_ms", 0)) > 0)
+	host.intent("defend_attack", {"defense_id": defense.get("id", 0), "armor_boost": 1})
+	_pump(server, clients)
+	_check("атакующий с действующим номером защиты не может ответить за цель",
+		game.pending_defender() == infected and game.biomass_of(4) == before)
 	defender.intent("defend_attack", {"defense_id": defense.get("id", 0), "armor_boost": 1})
 	_pump(server, clients)
 	_check("общий ответ тратит одну биомассу и оставляет фигуру здоровой",
@@ -411,4 +415,69 @@ func _test_ice_lance_on_board(server: GameServer, clients: Array[GameClient], to
 		var blow: Dictionary = client.events.back()
 		return int(blow.get("damage", -1)) == 4 and int(blow.get("defense", -1)) == 5))
 	_check("сервер пропустил бросок атаки", game.dice.d4() == 3)
+	_test_ice_lance_obstacles_on_board(server, clients, token, grid, ice)
+	_test_ice_lance_castling_on_board(server, clients, token, ice)
 	scene.free()
+
+func _test_ice_lance_obstacles_on_board(server: GameServer, clients: Array[GameClient], token: String,
+		grid: HexGrid, ice: Unit) -> void:
+	var host := clients[0]
+	var game: Game = server.rooms[token]["game"]
+	var target := Vector2i(-1, 1)
+	for kind in ["barricade", "cocoon"]:
+		game.begin_turn()
+		if kind == "barricade":
+			game.board.barricade_objects[target] = 2
+		else:
+			game.cocoon[4] = target
+		game.dice.force([3])
+		server._broadcast(token, {"type": "state", "payload": server._state(token)})
+		_pump(server, clients)
+
+		grid._click(ice.coord)
+		var button := grid.get_parent().find_child("IceLance", true, false) as Button
+		_check("препятствие видно как цель шипа: %s" % kind,
+			button != null and button.is_visible_in_tree() and grid.ice_lance_cells().has(target))
+		host.intent("ice_lance", {"from": [ice.coord.x, ice.coord.y], "target": [99, 0]})
+		_pump(server, clients)
+		_check("неверная сетевая цель не расходует активацию: %s" % kind, not ice.activated)
+		if button != null:
+			button.pressed.emit()
+			grid._click(target)
+		_pump(server, clients)
+
+		_check("шип разрушил препятствие без окна защиты и кубиков: %s" % kind,
+			ice.acted and not game.board.has_barricade(target) and not game.has_cocoon(target)
+			and game.pending_defender() == null and game.dice.d4() == 3)
+		_check("четыре игрока видят снос и прежний лес: %s" % kind,
+			grid.board.terrain_at(target) == Board.TERRAIN_FOREST and clients.all(func(client):
+				var event: Dictionary = client.events.back()
+				return event.get("kind") == kind and event.get("destroyed", false)))
+
+func _test_ice_lance_castling_on_board(server: GameServer, clients: Array[GameClient],
+		token: String, ice: Unit) -> void:
+	var game: Game = server.rooms[token]["game"]
+	var attacker := clients[0]
+	var defender := clients[1]
+	game.begin_turn()
+	var target_cell := Vector2i(-1, -1)
+	var ally_cell := Vector2i(-2, 0)
+	var target := game.add_unit(2, target_cell)
+	var ally := game.add_unit(2, ally_cell).configure("pawn", 2, 0, 4)
+	game.dice.force([1, 3])
+	attacker.intent("ice_lance", {"from": [ice.coord.x, ice.coord.y], "target": [-1, -1]})
+	_pump(server, clients)
+	var window: Dictionary = defender.state.get("pending_defense", {})
+	var offered: Array = window.get("castle_targets", [])
+	_check("сетевая защита от шипа предлагает рокировку",
+		game.pending_defender() == target and offered.any(func(cell):
+			return Vector2i(int(cell[0]), int(cell[1])) == ally_cell))
+	defender.intent("defend_attack", {"defense_id": window.get("id", 0), "castle_target": [-2, 0]})
+	_pump(server, clients)
+	var expected := 1 + game.defense_bonus(ally, 1) + int(game.has_artifact_effect(2))
+	_check("сетевая рокировка перенаправила шип и сохранила фиксированный урон",
+		game.pending_defender() == null and ally.coord == target_cell and target.coord == ally_cell
+		and clients.all(func(client):
+			var blow: Dictionary = client.events.back()
+			return int(blow.get("damage", -1)) == 4 and int(blow.get("defense", -1)) == expected)
+		and game.dice.d4() == 3)

@@ -15,6 +15,7 @@ func _run() -> void:
 	_test_ice_lance()
 	_test_ice_lance_defense()
 	_test_ice_lance_castling()
+	_test_ice_lance_obstacles()
 	_test_ice_lance_from_scene()
 	_test_boiling_aura()
 	print("")
@@ -128,3 +129,47 @@ func _test_ice_lance_from_scene() -> void:
 		_check("клик по цели открывает обычный ответ защитника", grid.pending_defense
 			and grid.game.pending_defender() == target and ice.acted)
 	scene.free()
+
+func _test_ice_lance_obstacles() -> void:
+	var game := _make_game()
+	var ice := game.add_unit(1, Vector2i.ZERO).with_ability("ice_lance").with_ability("bolt_range_bonus")
+	var barricade := Vector2i(0, 2)
+	var cocoon := Vector2i(2, 0)
+	var flag := Vector2i(1, 0)
+	var artifact := Vector2i(0, 1)
+	var distant := Vector2i(0, 3)
+	game.board.set_terrain(barricade, Board.TERRAIN_FOREST)
+	game.board.barricade_objects[barricade] = 2
+	game.board.barricade_objects[distant] = 2
+	game.cocoon[3] = cocoon
+	game.add_flag(2, flag)
+	game.board.artifact_position = artifact
+
+	var options := game.ice_lance_targets(ice)
+	_check("подсвечены баррикада и кокон на второй клетке",
+		options.has([0, 2]) and options.has([2, 0]) and options.size() == 2)
+	_check("флаг, Артефакт и дальняя баррикада отклонены без активации",
+		not game.declare_ice_lance(ice, flag, true)["ok"]
+		and not game.declare_ice_lance(ice, artifact, true)["ok"]
+		and not game.declare_ice_lance(ice, distant, true)["ok"] and not ice.activated)
+	game.dice.force([3])
+	var declared := game.declare_ice_lance(ice, barricade, true)
+	_check("по баррикаде шип не открывает окно защиты", declared["ok"] and not declared.get("needs_defense", true))
+	if declared["ok"]:
+		var blow := game.resolve_attack()
+		_check("баррикада разрушена и лес под ней сохранился",
+			blow["kind"] == "barricade" and blow["destroyed"] and blow["damage"] == 4
+			and not game.board.has_barricade(barricade) and game.board.terrain_at(barricade) == Board.TERRAIN_FOREST)
+		_check("баррикада не требует кубиков, атака закрыта",
+			game.dice.d4() == 3 and ice.acted and game.activated_count(1) == 1)
+
+	game.begin_turn()
+	game.dice.force([2])
+	var cocoon_declaration := game.declare_ice_lance(ice, cocoon, true)
+	_check("кокон доступен вне соседней клетки и не защищается",
+		cocoon_declaration["ok"] and not cocoon_declaration.get("needs_defense", true))
+	if cocoon_declaration["ok"]:
+		var blow := game.resolve_attack()
+		_check("кокон уничтожен без кубика и начисления очков",
+			blow["kind"] == "cocoon" and blow["destroyed"] and not game.has_cocoon(cocoon)
+			and game.dice.d4() == 2 and int(game.scores[1]) == 0)
