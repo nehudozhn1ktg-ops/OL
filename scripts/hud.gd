@@ -60,6 +60,7 @@ var _btn_end: Button
 var _btn_nature: Button
 var _btn_urn: Button
 var _btn_cocoon: Button
+var _btn_barricade: Button
 var _btn_magic_shield: Button
 ## Подсказка ходит за курсором; на снимке её ставят в заданную точку.
 var _follow_mouse: bool = true
@@ -83,6 +84,7 @@ func _ready() -> void:
 	_build_nature_energy()
 	_build_urn()
 	_build_cocoon()
+	_build_barricade()
 	_build_magic_shield()
 	_refresh_resource()
 
@@ -367,6 +369,7 @@ func _refresh_starting_fusion() -> void:
 	_btn_nature.hide()
 	_btn_urn.hide()
 	_btn_cocoon.hide()
+	_btn_barricade.hide()
 	_btn_magic_shield.hide()
 
 
@@ -437,6 +440,28 @@ func _refresh_urn() -> void:
 	if _btn_urn.visible:
 		_btn_urn.disabled = not urn["available"]
 		_btn_urn.text = "%s · %d" % ["Урна потрачена" if urn["used"] else "Урна душ", urn["essence"]]
+
+
+func _build_barricade() -> void:
+	_btn_barricade = Button.new()
+	_btn_barricade.name = "Barricade"
+	_btn_barricade.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_btn_barricade.offset_left = -250.0
+	_btn_barricade.offset_right = -12.0
+	_btn_barricade.offset_top = 58.0
+	_btn_barricade.offset_bottom = 96.0
+	_btn_barricade.pressed.connect(func(): grid.choose_barricade_placement())
+	_btn_barricade.hide()
+	add_child(_btn_barricade)
+
+
+func _refresh_barricade() -> void:
+	var control := grid.barricade_control() if grid != null else {}
+	_btn_barricade.visible = not control.is_empty()
+	if _btn_barricade.visible:
+		_btn_barricade.disabled = not control["ok"]
+		_btn_barricade.text = "Поставить баррикаду · %d" % int(control["remaining"])
+		_btn_barricade.tooltip_text = str(control["reason"]) if _btn_barricade.disabled else "Поставить рядом со своей фигурой"
 
 
 func _build_cocoon() -> void:
@@ -820,6 +845,9 @@ func _tile_lines(coord: Vector2i) -> Array[String]:
 		return ["Кокон Заражённых", "Занимает клетку. Уничтожается атакой с соседней клетки."]
 	var terrain := grid.board.terrain_at(coord)
 	var lines: Array[String] = ["Клетка: %s" % grid.terrain_name(terrain)]
+	if grid.board.has_barricade(coord):
+		lines.append("Баррикада · %d ОЗ" % Board.BARRICADE_HP)
+		lines.append("Блокирует движение. Разрушается от любого положительного урона.")
 	var effect := grid.terrain_effect(terrain)
 	if effect != "":
 		lines.append(effect)
@@ -909,6 +937,7 @@ func _process(_delta: float) -> void:
 	_refresh_nature_energy()
 	_refresh_urn()
 	_refresh_cocoon()
+	_refresh_barricade()
 	_refresh_magic_shield()
 	_refresh_starting_fusion()
 	if _tooltip.visible and _follow_mouse:

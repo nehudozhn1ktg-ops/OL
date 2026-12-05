@@ -103,9 +103,9 @@ func _test_movement() -> void:
 	game.factions[1] = "infected"
 	var unit := game.add_unit(1, Vector2i.ZERO).configure("pawn", 2, 0, 0)
 	var cell := Vector2i(1, 0)
-	game.board.set_terrain(cell, Board.TERRAIN_BARRICADE)
+	game.board.barricade_objects[cell] = 2
 	_check("кокон нельзя поставить поверх баррикады", not game.place_cocoon(1, cell)["ok"])
-	game.board.set_terrain(cell, Board.TERRAIN_GRASS)
+	game.board.remove_barricade(cell)
 	_check("отказ не потратил фишку", game.place_cocoon(1, cell)["ok"])
 	_check("нельзя встать на кокон", not game.move_unit(unit, cell))
 	_check("нельзя пройти через кокон за два шага", not game.can_move(unit, Vector2i(2, 0))["ok"])

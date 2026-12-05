@@ -114,6 +114,7 @@ func _setup_network() -> void:
 	client = GameConfig.client
 	_sync_network_flags()
 	_sync_network_artifact()
+	_sync_network_barricades()
 	_seen_defense_id = int(network_defense().get("id", 0))
 	_sync_network_defense_clock(network_defense())
 	_sync_starting_fusion_clock()
@@ -264,6 +265,11 @@ func _draw() -> void:
 			draw_colored_polygon(_hex_corners(center), _fill_color(coord))
 		if legal_cells.has(coord):
 			draw_colored_polygon(_hex_corners(center), Color(1.0, 1.0, 1.0, 0.28))
+		if board.has_barricade(coord):
+			_draw_barricade(center)
+			if client == null and selected_unit != null and action_mode == "attack":
+				if game.can_attack_barricade(selected_unit, coord)["ok"]:
+					_draw_outline(coord, COLOR_ATTACK, 3.0)
 		if board.has_artifact(coord):
 			_draw_artifact(center)
 			if client == null and selected_unit != null and action_mode == "attack":
@@ -295,6 +301,12 @@ func _draw() -> void:
 				_draw_outline(coord, COLOR_ATTACK, 3.0)
 		for unit in game.units:
 			_draw_unit(unit)
+
+
+func _draw_barricade(center: Vector2) -> void:
+	for offset in [-0.2, 0.0, 0.2]:
+		draw_line(center + hex_size * Vector2(-0.46, offset - 0.1),
+			center + hex_size * Vector2(0.46, offset + 0.1), Color("#d9a475"), 3.0, true)
 
 
 func _draw_artifact(center: Vector2) -> void:
@@ -876,6 +888,9 @@ func _network_click(coord: Vector2i) -> void:
 		return
 	if _spell_activation_pending:
 		return
+	if action_mode == "barricade":
+		_place_selected_barricade(coord)
+		return
 	if action_mode == "cocoon":
 		_place_selected_cocoon(coord)
 		return
@@ -915,6 +930,7 @@ func _network_click(coord: Vector2i) -> void:
 	if board.has_cell(_net_selected):
 		var from := [_net_selected.x, _net_selected.y]
 		if clicked.is_empty() and not has_cocoon_at(coord) and not board.has_artifact(coord) \
+				and not board.has_barricade(coord) \
 				and board.terrain_at(coord) != Board.TERRAIN_FLAG:
 			client.intent("move", {"from": from, "to": [coord.x, coord.y], "move_boost": move_boost})
 			status.emit("Передвижение отправлено серверу.")
@@ -936,6 +952,15 @@ func _sync_network_flags() -> void:
 		active[Vector2i(int(coord[0]), int(coord[1]))] = true
 	for cell in _map_flag_cells:
 		board.set_terrain(cell, Board.TERRAIN_FLAG if active.has(cell) else Board.TERRAIN_GRASS)
+
+
+func _sync_network_barricades() -> void:
+	if not client.state.has("barricades"):
+		return
+	board.barricade_objects.clear()
+	for object in client.state.get("barricades", []):
+		var coord := Vector2i(int(object["q"]), int(object["r"]))
+		board.barricade_objects[coord] = int(object["owner"])
 
 
 func _sync_network_artifact() -> void:
@@ -1055,7 +1080,7 @@ func _on_network_message(message: Dictionary) -> void:
 	match message.get("type", ""):
 		"event":
 			var result: Dictionary = message.get("payload", {})
-			if result.get("kind") in ["spell", "cocoon", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion", "teleport", "starting_fusion", "resurrect_elemental"]:
+			if result.get("kind") in ["spell", "cocoon", "barricade", "explosion", "flag", "castle", "artifact", "surge", "magic_shield", "fusion", "teleport", "starting_fusion", "resurrect_elemental"]:
 				var reason := str(result.get("reason", ""))
 				if result.get("defense_timed_out", false):
 					reason += " Время ответа истекло."
@@ -1088,8 +1113,11 @@ func _on_network_message(message: Dictionary) -> void:
 				_clear_selection()
 			_sync_network_flags()
 			_sync_network_artifact()
+			_sync_network_barricades()
 			if has_hover:
 				tile_hovered_changed.emit(hovered, true)
+			if action_mode == "barricade" and not barricade_control().get("ok", false):
+				_clear_selection()
 			if action_mode == "cocoon" and not cocoon_control().get("ok", false):
 				_clear_selection()
 			if action_mode == "magic_shield" and not shield_control().get("ok", false):
@@ -1132,6 +1160,9 @@ func _click(coord: Vector2i) -> void:
 		return
 	if pending_defense:
 		_defensive_castle_at(coord)
+		return
+	if action_mode == "barricade":
+		_place_selected_barricade(coord)
 		return
 	if action_mode == "cocoon":
 		_place_selected_cocoon(coord)
@@ -1177,6 +1208,13 @@ func _click(coord: Vector2i) -> void:
 			queue_redraw()
 			return
 		_finish_attack()
+		return
+
+	if selected_unit != null and action_mode == "attack" and board.has_barricade(coord):
+		var result := game.attack_barricade(selected_unit, coord)
+		if result["destroyed"]:
+			_clear_selection()
+		status.emit(result["reason"])
 		return
 
 	if selected_unit != null and action_mode == "attack" and game.has_cocoon(coord):
@@ -1356,6 +1394,53 @@ func use_urn_of_souls() -> void:
 		client.intent("use_urn_of_souls")
 	elif game != null:
 		var result := game.use_urn_of_souls(game.current_player)
+		status.emit(result["reason"])
+
+
+func barricade_control() -> Dictionary:
+	if client != null:
+		if int(client.state.get("current_player", 0)) != client.seat:
+			return {}
+		return client.state.get("barricade_control", {})
+	if game == null or game.winner != 0 or game.factions.get(game.current_player) != "people":
+		return {}
+	var control := game.can_use_barricade(game.current_player)
+	control["remaining"] = game.barricades_of(game.current_player)
+	return control
+
+
+func choose_barricade_placement() -> void:
+	var control := barricade_control()
+	if not control.get("ok", false):
+		return
+	var targets: Array[Vector2i] = []
+	if client != null:
+		for coord in control.get("targets", []):
+			targets.append(Vector2i(int(coord[0]), int(coord[1])))
+	else:
+		targets = game.barricade_placements(game.current_player)
+	if targets.is_empty():
+		status.emit("Рядом со своими фигурами нет свободной клетки для баррикады.")
+		return
+	_clear_selection()
+	action_mode = "barricade"
+	legal_cells = targets
+	status.emit("Выберите подсвеченную клетку для баррикады.")
+	queue_redraw()
+
+
+func _place_selected_barricade(coord: Vector2i) -> void:
+	if not legal_cells.has(coord):
+		status.emit("Поставьте баррикаду на подсвеченную клетку.")
+		return
+	if client != null:
+		client.intent("place_barricade", {"target": [coord.x, coord.y]})
+		_clear_selection()
+		status.emit("Постановка баррикады отправлена серверу.")
+	else:
+		var result := game.place_barricade(game.current_player, coord)
+		if result["ok"]:
+			_clear_selection()
 		status.emit(result["reason"])
 
 

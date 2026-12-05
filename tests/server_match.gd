@@ -181,6 +181,50 @@ func _test_match() -> void:
 	_check("после разрушения кокон исчез у четырёх клиентов", clients.all(func(client: Client):
 		return client.last("state").get("payload", {}).get("cocoons", []).is_empty()))
 
+	_test_barricades(server, clients, game)
+
 	server.stop()
 	for c in clients:
 		c.ws.close()
+
+
+func _test_barricades(server: GameServer, clients: Array[Client], game: Game) -> void:
+	clients[1].send({"type": "intent", "payload": {"action": "end_turn"}})
+	_pump(server, clients, 120)
+	var mover_coord := Vector2i(-1, 1)
+	var cell := Vector2i(-1, 0)
+	var attacker_coord := Vector2i(0, -1)
+	game.board.set_terrain(mover_coord, Board.TERRAIN_GRASS)
+	game.board.set_terrain(cell, Board.TERRAIN_FOREST)
+	game.board.set_terrain(attacker_coord, Board.TERRAIN_GRASS)
+	var mover := game.add_unit(3, mover_coord)
+	var attacker := game.add_unit(4, attacker_coord).configure("pawn", 2, -2, 0)
+	clients[2].send({"type": "intent", "payload": {"action": "place_barricade", "target": [false, 0]}})
+	_pump(server, clients, 120)
+	_check("неверные координаты не расходуют фишку", game.barricades_of(3) == 4
+		and str(clients[2].last("rejected").get("reason", "")).contains("координаты"))
+	clients[2].send({"type": "intent", "payload": {"action": "place_barricade", "target": [-1, 0]}})
+	_pump(server, clients, 120)
+	_check("четыре клиента получили баррикаду", clients.all(func(client: Client):
+		var objects: Array = client.last("state").get("payload", {}).get("barricades", [])
+		return (objects.size() == 1 and int(objects[0]["owner"]) == 3 and int(objects[0]["hp"]) == 1
+			and Vector2i(int(objects[0]["q"]), int(objects[0]["r"])) == cell)))
+	var control: Dictionary = clients[2].last("state").get("payload", {}).get("barricade_control", {})
+	_check("сервер сообщает остаток фишек", int(control.get("remaining", -1)) == 3)
+	_check("при постановке сервер сохраняет лес", game.board.terrain_at(cell) == Board.TERRAIN_FOREST)
+	clients[2].send({"type": "intent", "payload": {"action": "move", "from": [-1, 1], "to": [-1, 0]}})
+	_pump(server, clients, 120)
+	_check("баррикада блокирует ход на сервере", mover.coord == mover_coord)
+	clients[2].send({"type": "intent", "payload": {"action": "end_turn"}})
+	_pump(server, clients, 120)
+	game.dice.force([1])
+	clients[3].send({"type": "intent", "payload": {"action": "attack",
+		"from": [0, -1], "target": [-1, 0], "activate": true}})
+	_pump(server, clients, 120)
+	var outcome: Dictionary = clients[3].last("event").get("payload", {})
+	_check("событие сообщает разрушение и минимум 1 урона", outcome.get("kind") == "barricade"
+		and outcome.get("destroyed", false) and int(outcome.get("damage", 0)) == 1)
+	_check("баррикада разрушена сетевой атакой, лес сохранён",
+		attacker.attacked and game.board.is_passable(cell) and game.board.terrain_at(cell) == Board.TERRAIN_FOREST)
+	_check("четыре клиента получили открытую клетку", clients.all(func(client: Client):
+		return client.last("state").get("payload", {}).get("barricades", []).is_empty()))

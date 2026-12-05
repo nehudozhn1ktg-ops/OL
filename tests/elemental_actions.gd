@@ -121,7 +121,7 @@ func _test_teleport() -> void:
 	game.activate(lava)
 	var enemy := game.add_unit(2, Vector2i(3, 0))
 	var barrier := Vector2i(1, 0)
-	game.board.set_terrain(barrier, Board.TERRAIN_BARRICADE)
+	game.board.barricade_objects[barrier] = 2
 	_check("телепортация на баррикаду недоступна", not game.can_teleport(lava, barrier)["ok"])
 	_check("телепортация выполнена", game.teleport(lava, Vector2i(2, 0))["ok"])
 	_check("фигура переместилась", lava.coord == Vector2i(2, 0))

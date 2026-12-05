@@ -123,6 +123,10 @@ func _test_elemental_resurrection_from_scene() -> void:
 	_check("Огонь и Землю нельзя вернуть, пока жива Лава",
 		not game.can_resurrect_elemental(archmage, cell)["ok"])
 	game._remove(lava)
+	game.board.barricade_objects[cell] = 2
+	_check("Архимаг не возвращает элементаля на баррикаду",
+		not game.can_resurrect_elemental(archmage, cell)["ok"] and not archmage.acted)
+	game.board.remove_barricade(cell)
 	grid.select_unit(archmage)
 	var button := scene.find_child("RestoreElemental", true, false) as Button
 	var menu := scene.find_child("RestoreElementalMenu", true, false) as PopupMenu

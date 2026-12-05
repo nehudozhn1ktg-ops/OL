@@ -280,6 +280,8 @@ func _intent(p: Dictionary, payload: Dictionary) -> void:
 			_teleport(p, token, game, payload)
 		"resurrect_elemental":
 			_resurrect_elemental(p, token, game, payload)
+		"place_barricade":
+			_place_barricade(p, token, game, payload)
 		"place_cocoon":
 			_place_cocoon(p, token, game, payload)
 		"use_magic_shield":
@@ -456,7 +458,8 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	var cocoon_target := game.has_cocoon(target)
 	var flag_target := game.has_flag(target)
 	var artifact_target := game.board.has_artifact(target)
-	if defender == null and not cocoon_target and not flag_target and not artifact_target:
+	var barricade_target := game.board.has_barricade(target)
+	if defender == null and not cocoon_target and not flag_target and not artifact_target and not barricade_target:
 		_send(p, {"type": "rejected", "reason": "нет цели на этой клетке"})
 		return
 	# Клик по цели может активировать фигуру. Проверяем цель до расхода активации.
@@ -474,6 +477,8 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 		verdict = game.can_attack_flag(attacker, target, not activate_on_attack)
 	elif cocoon_target:
 		verdict = game.can_attack_cocoon(attacker, target, not activate_on_attack)
+	elif barricade_target:
+		verdict = game.can_attack_barricade(attacker, target, not activate_on_attack)
 	else:
 		if surge:
 			var error := game.attack_surge_error(attacker)
@@ -505,6 +510,12 @@ func _attack(p: Dictionary, token: String, game: Game, payload: Dictionary) -> v
 	if cocoon_target:
 		var outcome := game.attack_cocoon(attacker, target)
 		_broadcast(token, {"type": "event", "payload": {"kind": "cocoon", "reason": outcome["reason"]}})
+		_broadcast(token, {"type": "state", "payload": _state(token)})
+		return
+	if barricade_target:
+		var outcome := game.attack_barricade(attacker, target)
+		outcome["kind"] = "barricade"
+		_broadcast(token, {"type": "event", "payload": outcome})
 		_broadcast(token, {"type": "state", "payload": _state(token)})
 		return
 	var declaration := game.declare_attack(attacker, defender, damage_boost, range_boost, surge)
@@ -620,6 +631,18 @@ func _use_magic_shield(p: Dictionary, token: String, game: Game, payload: Dictio
 	_broadcast(token, {"type": "state", "payload": _state(token)})
 
 
+func _place_barricade(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
+	if not _valid_coord(payload.get("target")):
+		_send(p, {"type": "rejected", "reason": "неверные координаты баррикады"})
+		return
+	var result := game.place_barricade(int(p["player"]), _coord(payload["target"]))
+	if not result["ok"]:
+		_send(p, {"type": "rejected", "reason": result["reason"]})
+		return
+	_broadcast(token, {"type": "event", "payload": {"kind": "barricade", "reason": result["reason"]}})
+	_broadcast(token, {"type": "state", "payload": _state(token)})
+
+
 func _place_cocoon(p: Dictionary, token: String, game: Game, payload: Dictionary) -> void:
 	if not _valid_coord(payload.get("target")):
 		_send(p, {"type": "rejected", "reason": "неверные координаты кокона"})
@@ -694,6 +717,10 @@ func _state(token: String) -> Dictionary:
 			"elemental_resurrection": game.elemental_resurrection(u),
 			"surge": game.essence_surge_choice(u),
 			"kind": u.kind})
+	var barricades: Array[Dictionary] = []
+	for coord: Vector2i in game.board.barricade_objects:
+		barricades.append({"q": coord.x, "r": coord.y, "owner": game.board.barricade_objects[coord],
+			"hp": Board.BARRICADE_HP})
 	var cocoons: Array[Dictionary] = []
 	for player in game.cocoon:
 		var coord: Vector2i = game.cocoon[player]
@@ -717,6 +744,7 @@ func _state(token: String) -> Dictionary:
 		"urns": urns,
 		"units": units,
 		"cocoons": cocoons,
+		"barricades": barricades,
 		"flags": flags,
 		"castle_range": game.castle_range(game.current_player),
 		"artifact_effects": game.artifact_effects.duplicate(),
@@ -731,6 +759,14 @@ func _state(token: String) -> Dictionary:
 		var center: Vector2i = game.board.artifact_position
 		state["artifact"] = [center.x, center.y]
 	var current := game.current_player
+	if game.factions.get(current) == "people" and game.winner == 0:
+		var control := game.can_use_barricade(current)
+		control["remaining"] = game.barricades_of(current)
+		var placements: Array = []
+		for coord in game.barricade_placements(current):
+			placements.append([coord.x, coord.y])
+		control["targets"] = placements
+		state["barricade_control"] = control
 	if game.factions.get(current) == "infected" and game.winner == 0:
 		var control := game.can_use_cocoon(current)
 		var placements: Array = []
