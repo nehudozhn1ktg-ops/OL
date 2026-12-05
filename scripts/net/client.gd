@@ -5,6 +5,8 @@ extends RefCounted
 ## GUI-клиент рисует серверный state и шлёт intent через этот класс. Чистая логика,
 ## без сцен — проверяется тестом tests/e2e_game.gd.
 
+signal message_received(message: Dictionary)
+
 var ws: WebSocketPeer = null
 var inbox: Array = []
 var connected: bool = false
@@ -57,12 +59,12 @@ func resume(nick_: String, guest_id_: int) -> void:
 	send({"type": "hello", "payload": {"nick": nick, "guest_id": guest_id}})
 
 
-func create_room() -> void:
-	send({"type": "create_room"})
+func create_room(faction: String = "") -> void:
+	send({"type": "create_room", "payload": {"faction": faction}})
 
 
-func join_room(token: String) -> void:
-	send({"type": "join_room", "payload": {"invite_token": token}})
+func join_room(token: String, faction: String = "") -> void:
+	send({"type": "join_room", "payload": {"invite_token": token, "faction": faction}})
 
 
 ## Намерение хода: intent("move", {"from": [q,r], "to": [q,r]}).
@@ -87,6 +89,7 @@ func _on_message(m) -> void:
 	match str(m.get("type", "")):
 		"welcome":
 			guest_id = int(m.get("payload", {}).get("guest_id", 0))
+			_seq = maxi(_seq, int(m.get("payload", {}).get("next_seq", 0)))
 		"room_created":
 			room_token = str(m.get("payload", {}).get("invite_token", ""))
 			seat = int(m.get("payload", {}).get("player", 0))
@@ -97,3 +100,4 @@ func _on_message(m) -> void:
 			state = m.get("payload", {})
 		"event":
 			events.append(m.get("payload", {}))
+	message_received.emit(m)

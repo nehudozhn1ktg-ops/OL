@@ -124,12 +124,12 @@ func _test_second_wound_kills() -> void:
 	var second := game.add_unit(1, Vector2i(2, 0)).configure("pawn", 2, 1, 0)
 	var victim := game.add_unit(2, Vector2i(1, 0)).configure("pawn", 2, 0, 0)
 	game.activate(first)
-	game.activate(second)
 
 	dice.force([4, 1], ["white"])
 	game.attack(first, victim)
 	_check("после первой раны жива", victim.wounded and game.unit_at(Vector2i(1, 0)) != null)
 
+	game.activate(second)
 	dice.force([4, 1])
 	var final := game.attack(second, victim)
 	_check("второй проигрыш убивает без монеты", final["killed"])
