@@ -15,6 +15,7 @@ func _run() -> void:
 	_test_fusion()
 	_test_fusion_action()
 	_test_fusion_from_scene()
+	_test_restore_archmage()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
@@ -124,3 +125,37 @@ func _test_fusion_from_scene() -> void:
 		_check("клик создаёт Лаву и занимает активацию", fused != null and fused.unit_id == "lava"
 			and not grid.game.units.has(fire) and grid.game.activated_count(1) == 1)
 	scene.free()
+
+func _test_restore_archmage() -> void:
+	print("Восстановление Архимага")
+	var game := _make_game()
+	game.factions[1] = "elemental"
+	var archmage := game.add_unit(1, Vector2i(-1, 0)).configure("king", 2, 2, 3)
+	archmage.with_ability("heart_of_elements")
+	var first := game.add_unit(1, Vector2i.ZERO)
+	first.fusion = true
+	var second := game.add_unit(1, Vector2i(1, 0))
+	second.fusion = true
+	var distant := game.add_unit(1, Vector2i(0, 3))
+	distant.fusion = true
+	var other := game.add_unit(2, Vector2i(0, 1))
+	other.fusion = true
+
+	_check("нельзя создать второго живого Архимага", not game.can_fuse(first, second, false)["ok"])
+	game._remove(archmage)
+	_check("в цель нельзя выбрать далёкое или чужое слияние",
+		not game.can_fuse(first, distant, false)["ok"] and not game.can_fuse(first, other, false)["ok"])
+	_check("поле предлагает ровно соседнее союзное слияние", game.fusion_targets(first) == [[1, 0]])
+	_check("неверная цель не тратит активацию",
+		not game.fuse(first, other, true)["ok"] and game.activated_count(1) == 0)
+	first.shield = true
+	second.shield = true
+	var result := game.fuse(first, second, true)
+	_check("Архимаг вернулся на клетку второго слияния",
+		result["ok"] and game.unit_at(Vector2i(1, 0)) == archmage and not game.graveyard.has(archmage))
+	_check("пара расходуется без записи о гибели и без переноса щита",
+		not game.units.has(first) and not game.units.has(second) and not archmage.shield
+		and game.graveyard.is_empty())
+	_check("восстановление расходует одну активацию", game.activated_count(1) == 1)
+	_check("восстановленный Архимаг использует оставшуюся активацию",
+		game.activate(archmage) and game.activated_count(1) == 2)

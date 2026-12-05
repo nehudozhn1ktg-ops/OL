@@ -91,6 +91,7 @@ func _test_room_factions() -> void:
 		int(host.state.get("shield_control", {}).get("remaining", 0)) == 2)
 	_test_fusion_on_board(server, clients, token)
 	_test_teleport_on_board(server, clients, token)
+	_test_restore_archmage_on_board(server, clients, token)
 	menu.free()
 	GameConfig.online = false
 	GameConfig.client = null
@@ -159,3 +160,45 @@ func _test_teleport_on_board(server: GameServer, clients: Array[GameClient], tok
 		same = same and client.state["units"] == host.state["units"]
 		same = same and client.events.back().get("kind") == "teleport"
 	_check("четыре клиента получили новое положение Лавы", same)
+
+func _test_restore_archmage_on_board(server: GameServer, clients: Array[GameClient], token: String) -> void:
+	var host := clients[0]
+	var game: Game = server.rooms[token]["game"]
+	var archmage: Unit
+	for unit in game.units_of(1):
+		if unit.abilities.has("heart_of_elements"):
+			archmage = unit
+			break
+	_check("в отряде Эфиральда есть Архимаг", archmage != null)
+	if archmage == null:
+		return
+	game._remove(archmage)
+	game.begin_turn()
+	var from := Vector2i(-1, 0)
+	var to := Vector2i.ZERO
+	var first := game.add_unit(1, from)
+	var second := game.add_unit(1, to)
+	first.fusion = true
+	second.fusion = true
+	server._broadcast(token, {"type": "state", "payload": server._state(token)})
+	_pump(server, clients)
+
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	var grid: HexGrid = scene.get_node("HexGrid")
+	grid._click(from)
+	var button := scene.find_child("Fusion", true, false) as Button
+	_check("кнопка слияния предлагает восстановление в сетевой сцене",
+		button != null and button.is_visible_in_tree())
+	if button != null:
+		button.pressed.emit()
+		grid._click(to)
+		_pump(server, clients)
+	_check("сервер вернул Архимага за одну активацию",
+		game.unit_at(to) == archmage and game.unit_at(from) == null and game.activated_count(1) == 1)
+	var same := true
+	for client in clients:
+		same = same and client.state["units"] == host.state["units"]
+		same = same and client.events.back().get("reason") == "Архимаг восстановлен."
+	_check("все четыре клиента видят возвращение Архимага", same)
+	scene.free()

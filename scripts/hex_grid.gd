@@ -478,13 +478,13 @@ func choose_fusion() -> void:
 	legal_cells = targets
 	attack_targets.clear()
 	action_changed.emit(action_mode)
-	status.emit("Выберите подсвеченного элементаля для слияния.")
+	status.emit("Выберите подсвеченную фигуру для слияния.")
 	queue_redraw()
 
 
 func _fuse_at(coord: Vector2i) -> void:
 	if not legal_cells.has(coord):
-		status.emit("Выберите подсвеченного элементаля для слияния.")
+		status.emit("Выберите подсвеченную фигуру для слияния.")
 		return
 	if client != null:
 		client.intent("fuse", {"from": [_net_selected.x, _net_selected.y], "target": [coord.x, coord.y]})

@@ -521,7 +521,7 @@ func _fusion_for(a: Unit, b: Unit) -> String:
 
 
 func can_fuse(unit: Unit, target: Unit, require_activation: bool = true) -> Dictionary:
-	if not units.has(unit) or not units.has(target) or not pending_attack.is_empty():
+	if not units.has(unit) or not units.has(target) or winner > 0 or not pending_attack.is_empty():
 		return {"ok": false, "reason": "нет доступной пары для слияния"}
 	var turn := _can_use_unit(unit)
 	if not turn["ok"]:
@@ -536,31 +536,55 @@ func can_fuse(unit: Unit, target: Unit, require_activation: bool = true) -> Dict
 			return activation
 	if unit.attacked or unit.acted:
 		return {"ok": false, "reason": "фигура уже атаковала или выполнила действие"}
-	if target == null or target == unit or target.owner != unit.owner:
-		return {"ok": false, "reason": "цель — другой ваш элементаль"}
-	if not _is_elemental(unit) or not _is_elemental(target):
-		return {"ok": false, "reason": "сливать можно только элементалей"}
+	if target == unit or target.owner != unit.owner:
+		return {"ok": false, "reason": "выберите другую свою фигуру"}
 	if board.distance(unit.coord, target.coord) != 1:
-		return {"ok": false, "reason": "элементали должны быть соседними"}
+		return {"ok": false, "reason": "фигуры должны быть соседними"}
+	if unit.fusion and target.fusion:
+		if _fallen_archmage(unit.owner) == null:
+			return {"ok": false, "reason": "для восстановления нужен павший Архимаг"}
+		return {"ok": true, "reason": ""}
+	if not _is_elemental(unit) or not _is_elemental(target):
+		return {"ok": false, "reason": "выберите двух элементалей или два готовых слияния"}
 	if _fusion_for(unit, target) == "":
 		return {"ok": false, "reason": "нет слияния для этой пары"}
 	return {"ok": true, "reason": ""}
 
 
-## Слить двух соседних элементалей в слияние на месте цели.
+func _fallen_archmage(player: int) -> Unit:
+	for unit in units:
+		if unit.owner == player and unit.abilities.has("heart_of_elements"):
+			return null
+	for fallen in graveyard:
+		if fallen.owner == player and fallen.abilities.has("heart_of_elements"):
+			return fallen
+	return null
+
+
+## Слить двух соседних элементалей или вернуть Архимага на клетку цели.
 func fuse(unit: Unit, target: Unit, activate_if_needed: bool = false) -> Dictionary:
 	var verdict := can_fuse(unit, target, not activate_if_needed)
 	if not verdict["ok"]:
 		return verdict
-	var fusion_id := _fusion_for(unit, target)
-	var def: Dictionary = fusion_defs[unit.owner].get(fusion_id, {})
 	var cell := target.coord
 	var owner := unit.owner
+	var archmage := _fallen_archmage(owner) if unit.fusion else null
 	if not unit.activated:
 		activate(unit)
 	unit.acted = true
 	_detach_unit(unit)
 	_detach_unit(target)
+	if archmage != null:
+		graveyard.erase(archmage)
+		archmage.coord = cell
+		archmage.reset_turn_state()
+		archmage.wounded = false
+		archmage.shield = false
+		archmage.armor_boost = 0
+		units.append(archmage)
+		return {"ok": true, "reason": "Архимаг восстановлен."}
+	var fusion_id := _fusion_for(unit, target)
+	var def: Dictionary = fusion_defs[owner][fusion_id]
 	var fusion_unit := add_unit_from_data(owner, cell, def)
 	fusion_unit.no_wound = true
 	fusion_unit.fusion = true
@@ -569,7 +593,7 @@ func fuse(unit: Unit, target: Unit, activate_if_needed: bool = false) -> Diction
 
 func fusion_targets(unit: Unit) -> Array:
 	var targets: Array = []
-	if not _is_elemental(unit) or unit.owner != current_player or winner > 0:
+	if unit == null or not (_is_elemental(unit) or unit.fusion) or unit.owner != current_player or winner > 0:
 		return targets
 	for cell in board.neighbors(unit.coord):
 		if can_fuse(unit, unit_at(cell), false)["ok"]:
