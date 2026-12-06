@@ -23,6 +23,8 @@ func _init() -> void:
 	_test_attack_from_forest()
 	_test_fort_always()
 	_test_data_loads_range()
+	_test_lianor_terrain_bonus()
+	_test_grove_artifact_forest()
 
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -138,3 +140,78 @@ func _test_data_loads_range() -> void:
 		if str(entry.get("id", "")) == "dante":
 			dante_range = int(entry.get("range", 1))
 	_check("у Данте range 3", dante_range == 3, "= %d" % dante_range)
+
+
+func _test_lianor_terrain_bonus() -> void:
+	print("Лианор: личные бонусы местности")
+	var game := _make_game()
+	var faction := FactionData.load_file("res://data/factions/elves.json")
+	var lianor: Unit
+	for entry in FactionData.roster(faction, 6):
+		if entry.get("id") == "lianor_the_silent":
+			lianor = game.add_unit_from_data(1, FOREST, entry)
+			break
+	_check("Лианор загружен из данных фракции", lianor != null)
+	if lianor == null:
+		return
+
+	var forest := Vector2i(4, 0)
+	game.board.set_terrain(forest, Board.TERRAIN_FOREST)
+	_check("с травы можно пройти на четвёртую клетку", game.can_move(lianor, forest)["ok"])
+	_check("на траве остаются базовые урон и броня",
+		game.attack_bonus(lianor) == lianor.damage and game.defense_bonus(lianor) == lianor.armor)
+	lianor.coord = forest
+	_check("на лесной клетке нет бонуса травы к передвижению", game.move_value(lianor) == lianor.move)
+	_check("в лесу в упор личная броня складывается с защитой леса",
+		game.defense_bonus(lianor, 1) == lianor.armor + 2)
+	_check("при дальнем ударе остаётся личная броня Лианора",
+		game.defense_bonus(lianor, 2) == lianor.armor + 1)
+	game.board.set_terrain(forest, Board.TERRAIN_FORT)
+	_check("на укреплении +1 к урону", game.attack_bonus(lianor) == lianor.damage + 1)
+	_check("на укреплении действует обычная броня клетки", game.defense_bonus(lianor) == lianor.armor + 1)
+	var neighbor := game.add_unit(2, Vector2i(3, 0))
+	game.activate(lianor)
+	game.dice.force([2, 4])
+	var attack := game.attack(lianor, neighbor)
+	_check("бонус укрепления учтён при броске атаки", attack.get("damage") == lianor.damage + 3)
+	game.board.set_terrain(forest, Board.TERRAIN_CAMP)
+	_check("в лагере нет личного бонуса к урону", game.attack_bonus(lianor) == lianor.damage)
+
+
+func _test_grove_artifact_forest() -> void:
+	var board := Board.new()
+	board.build_disk(5)
+	var start := Vector2i(-4, 0)
+	var entry := Vector2i(-3, 0)
+	var exit_forest := Vector2i(3, 0)
+	var finish := Vector2i(3, 1)
+	var blocked := Vector2i(3, -1)
+	for cell in [entry, exit_forest, blocked]:
+		board.set_terrain(cell, Board.TERRAIN_FOREST)
+	var game := Game.new()
+	game.setup(board, Dice.new(7))
+	game.factions = {1: "elves", 2: "people"}
+	var elf := game.add_unit(1, start).configure("pawn", 3, 0, 0)
+	var target := game.add_unit(2, blocked)
+	_check("без Артефакта дальний лес недоступен", not game.reachable(elf).has(exit_forest))
+	game.artifact_effects.append(1)
+	_check("с Артефактом можно войти в лес, перейти и выйти за три клетки",
+		game.reachable(elf).has(finish) and game.can_move(elf, finish)["ok"])
+	_check("двух клеток хватает для входа и перехода, третья нужна для выхода",
+		game.reachable(elf, -1).has(exit_forest) and not game.reachable(elf, -1).has(finish))
+	_check("нельзя прыгнуть в занятый лес", not game.reachable(elf).has(blocked))
+	game.board.artifact_position = exit_forest
+	_check("лес с препятствием не может стать выходом из перехода", not game.can_move(elf, finish)["ok"])
+	game.board.artifact_position = null
+	_check("путь подтверждён как одно движение без активации",
+		game.move_unit(elf, finish) and elf.moved and not elf.activated and elf.coord == finish)
+	_check("на траве бонус урона сразу отсутствует", game.attack_bonus(elf) == 0)
+	game.begin_turn()
+	elf.coord = exit_forest
+	game.activate(elf)
+	game.dice.force([2, 4])
+	_check("из леса Артефакт даёт единицу урона к реальному броску",
+		game.attack(elf, target)["damage"] == 3)
+	game.current_player = 2
+	game.artifact_effects.append(2)
+	_check("другой фракции Артефакт не даёт лесного бонуса", game.attack_bonus(target) == 0)

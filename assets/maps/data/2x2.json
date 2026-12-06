@@ -1,5 +1,6 @@
 {
  "name": "2x2",
+ "artifact": [0, 6],
  "hex_size": 75.0,
  "cells": [
   {
