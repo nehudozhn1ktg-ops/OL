@@ -18,6 +18,7 @@ var checks: int = 0
 func _init() -> void:
 	_test_defense_bonus()
 	_test_no_reaction_at_distance()
+	_test_pass_by_fort()
 	_test_reaction_on_stop_adjacent()
 	_test_reaction_is_free()
 	_test_each_stop_is_a_new_reaction()
@@ -84,6 +85,17 @@ func _test_no_reaction_at_distance() -> void:
 		"реакций %d" % game.last_fort_reactions.size())
 
 
+func _test_pass_by_fort() -> void:
+	var game := _setup()
+	var mover := game.add_unit(1, Vector2i(0, 0)).configure("pawn", 3, 0, 0)
+	game.activate(mover)
+	game.dice.force([4, 1])
+	# Оба кратчайших маршрута к (2, 1) проходят через соседнюю от форта клетку.
+	_check("можно пройти мимо укрепления", game.move_unit(mover, Vector2i(2, 1)))
+	_check("проход мимо не вызывает бросков", game.last_fort_reactions.is_empty()
+		and game.dice.forced_rolls.size() == 2)
+
+
 func _test_no_reaction_off_fort() -> void:
 	print("Стоящий не на укреплении не реагирует")
 	var game := _make_game()
@@ -148,10 +160,10 @@ func _test_each_stop_is_a_new_reaction() -> void:
 	var first := game.add_unit(1, Vector2i(0, 1)).configure("pawn", 2, 0, 0)
 	var second := game.add_unit(1, Vector2i(0, -1)).configure("pawn", 2, 0, 0)
 	game.activate(first)
-	game.activate(second)
 	game.dice.force([1, 4, 1, 4])
 	game.move_unit(first, Vector2i(0, 0))
 	_check("первая реакция", game.last_fort_reactions.size() == 1)
+	game.activate(second)
 	game.move_unit(second, Vector2i(1, 1))
 	_check("вторая реакция", game.last_fort_reactions.size() == 1,
 		"реакций %d" % game.last_fort_reactions.size())

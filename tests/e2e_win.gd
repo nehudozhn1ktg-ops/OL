@@ -14,7 +14,11 @@ var _board: Board = null
 
 
 func _init() -> void:
-	_test_win()
+	_run.call_deferred()
+
+
+func _run() -> void:
+	await _test_win()
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
 	quit(0 if failures == 0 else 1)
@@ -133,6 +137,54 @@ func _test_win() -> void:
 	_check("партия дошла до победы", winner != 0, "winner=%d rounds=%d" % [winner, rounds])
 	_check("победил игрок 1 (держал ключевую точку)", winner == 1)
 
+	if winner != 0:
+		var final_states: Array[Dictionary] = []
+		for client in clients:
+			final_states.append(client.state.duplicate(true))
+		var current_index := int(final_states[0]["current_player"]) - 1
+		var current_client := clients[current_index]
+		current_client.inbox.clear()
+		current_client.intent("end_turn")
+		_pump(server, clients, 200)
+		_check("сервер отклонил передачу хода после победы",
+			current_client.last("rejected").get("reason") == "матч завершён")
+		for i in clients.size():
+			var client := clients[i]
+			_check("итоговое состояние игрока %d сохранилось" % client.seat,
+				client.state == final_states[i])
+		await _test_result_view(clients[1], "Победил игрок 1")
+		await _test_result_view(clients[0], "Вы победили")
+
 	server.stop()
 	for c in clients:
 		c.ws.close()
+
+
+func _test_result_view(client: GameClient, expected_title: String) -> void:
+	GameConfig.online = true
+	GameConfig.client = client
+	var scene := preload("res://scenes/main.tscn").instantiate()
+	root.add_child(scene)
+	await process_frame
+	await process_frame
+	var result := scene.get_node("UI/MatchResult") as Control
+	var title := scene.get_node("%ResultTitle") as Label
+	var scores := scene.get_node("%ResultScores") as Label
+	var back := scene.get_node("%ReturnToMenu") as Button
+	_check("игрок %d видит свой итог и кнопку выхода" % client.seat,
+		result.visible and title.text == expected_title and back.is_visible_in_tree())
+	var rows := scores.text.split("\n")
+	_check("игрок %d видит счёт всех четырёх игроков" % client.seat,
+		rows.size() == 4 and rows[0] == "Игрок 1   ·   8")
+	if client.seat == 1:
+		current_scene = scene
+		back.pressed.emit()
+		await scene_changed
+		_check("кнопка открыла главное меню и закрыла сетевую сессию",
+			current_scene.scene_file_path == "res://scenes/menu.tscn"
+			and GameConfig.client == null and not GameConfig.online)
+	else:
+		scene.queue_free()
+		await process_frame
+		GameConfig.client = null
+		GameConfig.online = false

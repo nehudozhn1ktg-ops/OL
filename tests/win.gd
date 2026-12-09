@@ -12,6 +12,7 @@ func _init() -> void:
 	_test_win_at_eight()
 	_test_win_on_flag()
 	_test_winner_locked()
+	_test_finished_turn_is_unchanged()
 
 	print("")
 	print("РЕЗУЛЬТАТ: %d проверок, провалов %d" % [checks, failures])
@@ -72,3 +73,17 @@ func _test_winner_locked() -> void:
 	game._add_score(1, 8)
 	game._add_score(2, 20)
 	_check("победитель всё ещё игрок 1", game.check_winner() == 1)
+
+
+func _test_finished_turn_is_unchanged() -> void:
+	var game := _make_game()
+	game.end_turn()
+	game.board.set_terrain(Vector2i.ZERO, Board.TERRAIN_KEY)
+	game.add_unit(1, Vector2i.ZERO)
+	game._add_score(2, game.win_points())
+	var scores := game.scores.duplicate()
+	var round_number := game.round_number
+	game.end_turn()
+	_check("после победы ход и раунд остаются прежними",
+		game.current_player == 2 and game.round_number == round_number)
+	_check("после победы очки за ключевую точку не начисляются", game.scores == scores)
